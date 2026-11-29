@@ -1,0 +1,49 @@
+# Scheduler accounts
+
+These are the default sign-in accounts for the TDR scheduler screen and API. They are local to this service. Change every password in `scheduler/.env` before the server is shared. The blockchain API key is not listed here. It stays only in `BLOCKCHAIN_API_KEY` on the server.
+
+Restart the scheduler after changing `.env`.
+
+## Operator
+
+Runs phase 1, phase 2, and phase 3. Does not accept or reject a mismatch.
+
+| User ID | Password | Environment |
+|---|---|---|
+| admin | admin | `ADMIN_USERNAME` / `ADMIN_PASSWORD` |
+
+## Five admin users
+
+Only these accounts can accept or reject a mismatch. All five must accept before the correction is written to the blockchain. Any order is allowed. One rejection stops the commit.
+
+| User ID | Password | Role |
+|---|---|---|
+| admin1 | admin | admin |
+| admin2 | admin | admin |
+| admin3 | admin | admin |
+| admin4 | admin | admin |
+| admin5 | admin | admin |
+
+Set them together:
+
+```bash
+APPROVAL_USERS=admin1:admin,admin2:admin,admin3:admin,admin4:admin,admin5:admin
+```
+
+Keep exactly five `name:password` pairs.
+
+## Super Admin
+
+Sees every vote, reason, and timestamp. Can reopen, return, or close a rejected case. Cannot accept, reject, or commit.
+
+| User ID | Password | Environment |
+|---|---|---|
+| superadmin | admin | `SUPERADMIN_USERNAME` / `SUPERADMIN_PASSWORD` |
+
+## Sign-in
+
+`POST /login` with `{ "username", "password" }` returns `token` and `role`. `role` is `operator`, `admin`, or `superadmin`.
+
+Send `Authorization: Bearer <token>` on later calls.
+
+The same accounts are used in the screen and in `scheduler/postman/TDR-Scheduler.postman_collection.json`.

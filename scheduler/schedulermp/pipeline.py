@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import ContextVar
 
@@ -210,7 +209,8 @@ class SyncService:
                 _detail(stage, "Started")
                 outcome = runner(bundle)
                 job["stages"][stage] = outcome
-                self._callback(application_id, stage, outcome)
+                if mode == "legacy":
+                    self._callback(application_id, stage, outcome)
                 _detail(stage, f"{outcome['status']}: {outcome.get('message') or ''}", log=True)
                 _log_stage(mode, application_id, stage, outcome)
                 if outcome["status"] in {"MATCH", "SKIPPED", "DRY_RUN"}:
@@ -506,31 +506,12 @@ class SyncService:
         return job
 
     def _callback(self, application_id: str, stage: str, outcome: dict) -> None:
-        if not self.settings.callback_url:
-            return
-        status = "SUCCESS" if outcome["status"] in {"MATCH", "SKIPPED", "DRY_RUN"} else "FAILED"
-        payload = {
-            "application_id": application_id,
-            "stage": stage,
-            "status": status,
-            "blockchain_tx_id": outcome.get("tx_id") or "",
-            "timestamp": utc_now(),
-            "retryable": bool(outcome.get("retryable")),
-            "error_code": None if status == "SUCCESS" else outcome["status"],
-            "message": outcome.get("message") or "",
-        }
-        data = json.dumps(payload).encode("utf-8")
-        request = urllib.request.Request(
-            self.settings.callback_url,
-            data=data,
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
-            method="POST",
-        )
+        from schedulermp.callback import legacy_migration_callback
+
         try:
-            with urllib.request.urlopen(request, timeout=self.settings.http_timeout_sec):
-                return
+            legacy_migration_callback(self.settings, application_id, stage, outcome)
         except Exception as exc:  # callback must not hide the blockchain result
-            log.warning("migration callback failed: %s", exc)
+            log.warning("legacy migration callback failed: %s", exc)
             outcome["callback_error"] = str(exc)
 
 

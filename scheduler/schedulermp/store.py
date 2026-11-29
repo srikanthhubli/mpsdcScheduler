@@ -26,6 +26,9 @@ class StateStore:
         loaded.setdefault("verifications", {})
         loaded.setdefault("jobs", {})
         loaded.setdefault("schedule", None)
+        loaded.setdefault("checks", {})
+        loaded.setdefault("cases", {})
+        loaded.setdefault("callbacks", [])
         return loaded
 
     def _save(self) -> None:
@@ -54,7 +57,17 @@ class StateStore:
             verifications = {key: dict(row) for key, row in self.data["verifications"].items()}
             jobs = json.loads(json.dumps(self.data["jobs"]))
             schedule = json.loads(json.dumps(self.data.get("schedule"))) if self.data.get("schedule") else None
-        return {"verifications": verifications, "jobs": jobs, "schedule": schedule}
+            checks = json.loads(json.dumps(self.data.get("checks") or {}))
+            cases = json.loads(json.dumps(self.data.get("cases") or {}))
+            callbacks = json.loads(json.dumps(self.data.get("callbacks") or []))
+        return {
+            "verifications": verifications,
+            "jobs": jobs,
+            "schedule": schedule,
+            "checks": checks,
+            "cases": cases,
+            "callbacks": callbacks,
+        }
 
     def verification(self, certificate_no: str) -> dict | None:
         with self._lock:
@@ -87,11 +100,47 @@ class StateStore:
             current = self.data.get("schedule")
             return json.loads(json.dumps(current)) if current else {}
 
+    def checks(self) -> dict:
+        with self._lock:
+            return json.loads(json.dumps(self.data.get("checks") or {}))
+
+    def save_check(self, application_id: str, record: dict) -> dict:
+        saved = {**record, "checked_at": record.get("checked_at") or utc_now()}
+        with self._lock:
+            self.data.setdefault("checks", {})[application_id] = saved
+            payload, generation = self._payload()
+        self._write(payload, generation)
+        return saved
+
     def save_schedule(self, schedule: dict) -> dict:
         with self._lock:
             self.data["schedule"] = schedule
             payload, generation = self._payload()
             saved = json.loads(json.dumps(schedule))
+        self._write(payload, generation)
+        return saved
+
+    def cases(self) -> dict:
+        with self._lock:
+            return json.loads(json.dumps(self.data.get("cases") or {}))
+
+    def save_case(self, application_id: str, record: dict) -> dict:
+        saved = json.loads(json.dumps(record))
+        with self._lock:
+            self.data.setdefault("cases", {})[application_id] = saved
+            payload, generation = self._payload()
+        self._write(payload, generation)
+        return saved
+
+    def callbacks(self) -> list:
+        with self._lock:
+            return json.loads(json.dumps(self.data.get("callbacks") or []))
+
+    def save_callbacks(self, rows: list) -> list:
+        saved = json.loads(json.dumps(rows))
+        with self._lock:
+            self.data["callbacks"] = saved
+            payload, generation = self._payload()
         self._write(payload, generation)
         return saved
 

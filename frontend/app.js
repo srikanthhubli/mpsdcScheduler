@@ -1,5 +1,5 @@
-const screens = ["overview", "verifications", "jobs", "run"];
-const state = { screen: "overview", status: null, verifications: {}, jobs: {}, detail: null, message: "", token: sessionStorage.getItem("tdrToken") || "", runs: { phase1: null, phase2: null, phase3: null }, runTimer: 0, seenRuns: {}, jobMode: "all" };
+const screens = ["overview", "verifications", "jobs", "run", "approvals"];
+const state = { screen: "overview", status: null, verifications: {}, jobs: {}, approvals: [], detail: null, message: "", token: sessionStorage.getItem("tdrToken") || "", role: sessionStorage.getItem("tdrRole") || "", username: sessionStorage.getItem("tdrUser") || "", runs: { phase1: null, phase2: null, phase3: null }, runTimer: 0, seenRuns: {}, jobMode: "all" };
 
 const apiBaseInput = document.querySelector("#apiBase");
 const health = document.querySelector("#health");
@@ -18,7 +18,11 @@ document.querySelector("#connect").addEventListener("submit", (event) => {
 document.querySelector("#logout").addEventListener("click", async () => {
   try { await api("/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); } catch (_error) { /* signed out locally */ }
   state.token = "";
+  state.role = "";
+  state.username = "";
   sessionStorage.removeItem("tdrToken");
+  sessionStorage.removeItem("tdrRole");
+  sessionStorage.removeItem("tdrUser");
   showApp(false);
 });
 
@@ -34,7 +38,11 @@ document.querySelector("#loginForm").addEventListener("submit", async (event) =>
       body: JSON.stringify({ username: form.get("username"), password: form.get("password") })
     }, true);
     state.token = result.token;
+    state.role = result.role || "";
+    state.username = result.username || "";
     sessionStorage.setItem("tdrToken", result.token);
+    sessionStorage.setItem("tdrRole", state.role);
+    sessionStorage.setItem("tdrUser", state.username);
     showApp(true);
     refresh();
   } catch (err) {
@@ -61,6 +69,8 @@ function headers() {
 function showApp(signedIn) {
   loginView.hidden = signedIn;
   appView.hidden = !signedIn;
+  const who = document.querySelector("#who");
+  if (who) who.textContent = signedIn && state.username ? `${state.username} · ${state.role}` : "";
   if (signedIn) ensureRunTimer();
 }
 
@@ -119,6 +129,7 @@ function render() {
   if (state.screen === "verifications") renderVerifications();
   if (state.screen === "jobs") renderJobs();
   if (state.screen === "run") renderRun();
+  if (state.screen === "approvals") renderApprovals();
 }
 
 function renderOverview() {
@@ -730,6 +741,70 @@ function escapeHtml(value) {
 }
 function escapeAttr(value) { return escapeHtml(value); }
 
+function renderApprovals() {
+  if (!main.dataset.approvalBound) {
+    main.dataset.approvalBound = "1";
+    main.addEventListener("click", onApproval);
+  }
+  const rows = state.approvals || [];
+  main.innerHTML = `
+    <section class="panel">
+      <h2>Mismatch approvals</h2>
+      <p class="muted">All five admin users must accept before the correction is written to the blockchain. The Super Admin can monitor every vote and can reopen, return, or close a rejected case. That account cannot accept or reject.</p>
+      ${rows.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Application</th><th>Status</th><th>Votes</th><th>Mismatches</th><th></th></tr></thead>
+        <tbody>${rows.map(approvalRow).join("")}</tbody>
+      </table></div>` : `<p class="muted">No mismatch is waiting.</p>`}
+    </section>`;
+}
+
+function approvalRow(item) {
+  const votes = item.votes || {};
+  const voteText = ["admin1", "admin2", "admin3", "admin4", "admin5"].map((name) => {
+    const vote = votes[name];
+    return `${name}: ${vote ? vote.decision : "pending"}`;
+  }).join(" · ");
+  const fields = (item.mismatches || []).map((row) => escapeHtml(`${row.stage} ${row.field}: ${row.blockchainValue} → ${row.tdrDatabaseValue}`)).join("<br>");
+  return `<tr>
+    <td>${escapeHtml(item.applicationId)}</td>
+    <td>${pill(item.status)}</td>
+    <td>${escapeHtml(voteText)}</td>
+    <td>${fields}</td>
+    <td>${approvalActions(item)}</td>
+  </tr>`;
+}
+
+function approvalActions(item) {
+  const id = escapeAttr(item.applicationId);
+  if (state.role === "admin" && item.status === "PENDING" && !(item.votes || {})[state.username]) {
+    return `<button type="button" data-decision="ACCEPT" data-id="${id}">Accept</button>
+      <button type="button" class="secondary" data-decision="REJECT" data-id="${id}">Reject</button>`;
+  }
+  if (state.role === "superadmin" && item.status === "REJECTED") {
+    return `<button type="button" data-review="REOPEN" data-id="${id}">Reopen</button>
+      <button type="button" class="secondary" data-review="CORRECTION" data-id="${id}">Return</button>
+      <button type="button" class="secondary" data-review="CLOSE" data-id="${id}">Close</button>`;
+  }
+  return "";
+}
+
+async function onApproval(event) {
+  const button = event.target.closest("[data-decision], [data-review]");
+  if (!button || state.screen !== "approvals") return;
+  const applicationId = button.dataset.id;
+  const reason = button.dataset.decision === "REJECT" || button.dataset.review ? (window.prompt("Reason") || "") : "";
+  const path = button.dataset.decision ? "/approvals/decision" : "/approvals/review";
+  const body = button.dataset.decision
+    ? { applicationId, decision: button.dataset.decision, reason }
+    : { applicationId, action: button.dataset.review, reason };
+  try {
+    await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    await refresh();
+  } catch (error) {
+    showNotice(explain(error));
+  }
+}
+
 async function refresh() {
   try {
     await api("/health");
@@ -738,6 +813,7 @@ async function refresh() {
     state.status = await api("/status");
     state.verifications = (await api("/verifications")).verifications || {};
     state.jobs = (await api("/jobs")).jobs || {};
+    state.approvals = (await api("/approvals")).approvals || [];
     state.message = "";
     showNotice("");
   } catch (error) {

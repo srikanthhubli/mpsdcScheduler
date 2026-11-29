@@ -1,6 +1,8 @@
 # TDR blockchain scheduler
 
-One Python process serves the scheduler API and the admin screen. There is no separate frontend server. Python 3.9 or newer is enough. Node is not required.
+One Python process can serve the scheduler API and the admin screen. They can also run apart. Python 3.9 or newer is enough. Node is not required.
+
+Account names and default passwords are in [ACCOUNTS.md](ACCOUNTS.md). Change them on the server before sharing the host.
 
 How to check each screen: [TESTING.md](TESTING.md).
 
@@ -53,9 +55,21 @@ That registers the systemd service `tdr-scheduler`. After that, `./tdrctl start`
 
 ## Open the screen
 
-Open `http://<server>:8088/` in a browser. Sign in with the admin user from `.env`.
+Open `http://<server>:8088/` in a browser. Sign in with an account from [ACCOUNTS.md](ACCOUNTS.md).
 
-Open that URL, not the `frontend/index.html` file. The screen calls the scheduler on the same host and port. A file opened from disk cannot reach it.
+To run the screen apart from the API:
+
+```bash
+# terminal 1
+cd scheduler && python3 -m schedulermp serve
+
+# terminal 2
+cd frontend && python3 -m http.server 8090
+```
+
+Open `http://127.0.0.1:8090/`. Set Scheduler URL to `http://127.0.0.1:8088` and choose Connect.
+
+Do not open `frontend/index.html` from disk. The screen has to call the scheduler over HTTP.
 
 Pass: the status pill reads **online**.
 
@@ -63,4 +77,6 @@ If the banner says it cannot reach the scheduler, nothing is listening on that h
 
 - `scheduler/` — API, background control, and `.env`.
 - `frontend/` — the admin screen files. The scheduler serves them at `/`.
-- `scheduler/postman/TDR-Scheduler.postman_collection.json` — Login, then health, status, and the three phase runs. Set `baseUrl` to `http://<server>:8088`.
+- `scheduler/postman/TDR-Scheduler.postman_collection.json` — Login, health, the three phases, verify, approvals, and callback retry. Set `baseUrl` to `http://<server>:8088`.
+
+Verification is `POST /verify`. It does not write. A mismatch opens an approval. All five admin users must accept before that correction is written. Legacy phase 2 and verification each call TDR `UpdateMisMatchStatus` with `application_id`, `owner_id`, `misMatchStage`, and `flag`. `flag: true` means a mismatch. `flag: false` means it is cleared.

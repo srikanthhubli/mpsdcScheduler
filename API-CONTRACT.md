@@ -49,7 +49,7 @@ Content-Type: application/json
 Success `200`:
 
 ```json
-{ "status": "SUCCESS", "username": "admin", "token": "<session token>" }
+{ "status": "SUCCESS", "username": "admin", "role": "operator", "token": "<session token>" }
 ```
 
 Wrong password `401`: `{ "status": "FAILED", "message": "Invalid username or password" }`.
@@ -358,3 +358,68 @@ While the window is open and that day's run has not started, the clock calls the
 ## GET /schedule
 
 Returns the same object as a successful `POST /schedule`. No TDR or MPSDC call.
+
+## POST /verify
+
+Read-only compare of one application. A blank blockchain value is not a mismatch. A missing chain record is `NOT_FOUND`, not a match. A `MISMATCH` also opens an approval case and calls TDR `UpdateMisMatchStatus` with `flag: true`.
+
+```http
+POST /verify
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{ "applicationId": "TDR202471184557197" }
+```
+
+Match:
+
+```json
+{ "success": true, "verified": true, "applicationId": "TDR202471184557197", "status": "MATCH", "message": "Application matches the blockchain." }
+```
+
+## GET /checks
+
+Saved verification results, including the nightly run marker `_nightly`.
+
+## GET /approvals
+
+Open and closed mismatch cases, the five votes, and how many verification callbacks are still pending.
+
+## POST /approvals/decision
+
+Only `admin1` through `admin5` (role `admin`). `decision` is `ACCEPT` or `REJECT`. `REJECT` requires `reason`. The fifth `ACCEPT` writes the correction, then calls `UpdateMisMatchStatus` with `flag: false`.
+
+```json
+{ "applicationId": "TDR202471184557197", "decision": "ACCEPT", "reason": "" }
+```
+
+## POST /approvals/review
+
+Only the Super Admin. `action` is `REOPEN`, `CORRECTION`, or `CLOSE`. This does not write the chain. `REOPEN` starts a new cycle and clears the five votes.
+
+```json
+{ "applicationId": "TDR202471184557197", "action": "REOPEN", "reason": "accidental rejection" }
+```
+
+## POST /approvals/retry
+
+Sends verification callbacks that failed. Does not submit the blockchain transaction again.
+
+## TDR callback
+
+`POST {TDR_BASE_URL}/UpdateMisMatchStatus`
+
+```json
+{
+  "application_id": "TDR202471184557197",
+  "owner_id": 281,
+  "misMatchStage": "GENERATING_AREA",
+  "flag": true
+}
+```
+
+`misMatchStage` is `GENERATING_AREA`, `OWNER_DETAIL`, `DRC_UPLOAD`, or `TRANSFER`. `owner_id` is a number, or `null` when that stage has no owner.
+
+Legacy migration sends this after each phase 2 stage. `flag` is true on `MISMATCH` and false on `MATCH`.
+
+Verification sends `flag: true` when a mismatch is found, and `flag: false` after the five admin users accept and the commit succeeds.

@@ -63,7 +63,14 @@ def load_settings() -> Settings:
         channel=os.environ.get("CHANNEL", "mptdr"),
         org=os.environ.get("ORG", "mpgovdepartment"),
         peer=os.environ.get("PEER", "peer0-mpgovdepartment"),
-        callback_url=os.environ.get("TDR_CALLBACK_URL", "").rstrip("/"),
+        callback_url=os.environ.get(
+            "TDR_CALLBACK_URL",
+            os.environ.get(
+                "TDR_BASE_URL",
+                "https://gisdemo.mp.gov.in/TDR/TDRService/api/DataSharing",
+            ).rstrip("/")
+            + "/UpdateMisMatchStatus",
+        ).rstrip("/"),
         state_path=os.environ.get("STATE_PATH", "./data/state.json"),
         http_host=os.environ.get("HTTP_HOST", "0.0.0.0"),
         http_port=_int("HTTP_PORT", 8088),

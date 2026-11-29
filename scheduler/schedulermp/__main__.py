@@ -76,6 +76,9 @@ def main(argv: list[str] | None = None) -> None:
     phase3.add_argument("--limit", type=int, default=0)
     phase3.add_argument("--force", action="store_true")
 
+    verify = sub.add_parser("verify", help="compare one application with the blockchain and do not write")
+    verify.add_argument("--application-id", required=True)
+
     args = parser.parse_args(argv)
     if args.command in {"start", "stop", "restart", "status", "logs", "install"}:
         from schedulermp.keeper import run
@@ -92,6 +95,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "phase2":
         print_result(app.run_phase2(args.application_id, args.limit, args.force))
+        return
+    if args.command == "verify":
+        print_result(app.verify(args.application_id))
         return
     if args.command == "phase3":
         print_result(

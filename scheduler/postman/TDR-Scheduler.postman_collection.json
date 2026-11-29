@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "TDR Scheduler",
-    "description": "Calls the TDR scheduler. Run Login first. The test script stores the returned token in {{token}}. Business calls send Authorization: Bearer {{token}}.\n\nDashboard: open {{baseUrl}}/ and sign in as admin.\n\nPhase runs can take minutes. Use limit 1 while checking.",
+    "description": "Calls the TDR scheduler. Run Login first. The test script stores the returned token in {{token}}. Business calls send Authorization: Bearer {{token}}.\n\nAccounts: operator admin/admin, admin1 to admin5 password admin, superadmin/admin. See ACCOUNTS.md.\n\nIncludes verify, approvals, and callback retry. Phase runs can take minutes. Use limit 1 while checking.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -229,6 +229,64 @@
         "body": {"mode": "raw", "raw": "{}"},
         "url": "{{baseUrl}}/runs/phase3/stop",
         "description": "Stop phase 3 after the current step. Application ids not started stay NOT_STARTED."
+      }
+    },
+    {
+      "name": "Verify application",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "body": {"mode": "raw", "raw": "{\n  \"applicationId\": \"{{applicationId}}\"\n}"},
+        "url": "{{baseUrl}}/verify",
+        "description": "Compares blockchain-managed fields for one application. Does not write to the chain. A blank blockchain value is not a mismatch. A missing application returns NOT_FOUND."
+      }
+    },
+    {
+      "name": "List approvals",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/approvals",
+        "description": "Mismatch cases and the five admin votes. Super Admin does not vote."
+      }
+    },
+    {
+      "name": "Accept or reject",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "body": {"mode": "raw", "raw": "{\n  \"applicationId\": \"{{applicationId}}\",\n  \"decision\": \"ACCEPT\",\n  \"reason\": \"\"\n}"},
+        "url": "{{baseUrl}}/approvals/decision",
+        "description": "Sign in as admin1 to admin5. decision is ACCEPT or REJECT. REJECT needs a reason. The fifth ACCEPT commits the correction, then calls UpdateMisMatchStatus with flag false."
+      }
+    },
+    {
+      "name": "Super Admin review",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "body": {"mode": "raw", "raw": "{\n  \"applicationId\": \"{{applicationId}}\",\n  \"action\": \"REOPEN\",\n  \"reason\": \"accidental rejection\"\n}"},
+        "url": "{{baseUrl}}/approvals/review",
+        "description": "Sign in as superadmin. action is REOPEN, CORRECTION, or CLOSE. This does not commit the blockchain."
+      }
+    },
+    {
+      "name": "Retry callbacks",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "body": {"mode": "raw", "raw": "{}"},
+        "url": "{{baseUrl}}/approvals/retry",
+        "description": "Resend callback bodies that failed. Does not submit the blockchain transaction again."
+      }
+    },
+    {
+      "name": "List verification checks",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/checks",
+        "description": "Saved results from /verify and the nightly read-only compare."
       }
     }
   ]

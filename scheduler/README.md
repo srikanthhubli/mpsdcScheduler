@@ -15,7 +15,33 @@ Owner and DRC reads use the v1.4 envelope (`success`, `statusCode`, `message`, `
 
 Phase 1 only compares DRCs. It does not write. Phase 2 migrates the application list. Phase 3 syncs one live application, or polls ids that are not already `SUCCESS`.
 
-Run these from this directory. The same process serves the API and the admin screen in `../frontend/`.
+Run these from this directory. One process can serve both the API and the screen. They can also run apart: the API stays on port 8088, and the screen is a static folder that calls that API.
+
+Together:
+
+```bash
+python3 -m schedulermp serve
+```
+
+Open http://127.0.0.1:8088/ .
+
+Separately:
+
+```bash
+# terminal 1, from scheduler/
+python3 -m schedulermp serve
+
+# terminal 2, from frontend/
+python3 -m http.server 8090
+```
+
+Open http://127.0.0.1:8090/ . In the Scheduler URL box enter `http://127.0.0.1:8088` and choose Connect.
+
+Five admin users accept or reject a mismatch. Defaults are `admin1` through `admin5`, password `admin`. Change them with `APPROVAL_USERS=admin1:secret,admin2:secret,admin3:secret,admin4:secret,admin5:secret`. The Super Admin is `superadmin` / `admin` (`SUPERADMIN_USERNAME`, `SUPERADMIN_PASSWORD`) and can only monitor, plus reopen, return, or close a rejected case. That account cannot vote. Both callbacks POST `UpdateMisMatchStatus` on the TDR base URL. The body is `application_id`, `owner_id`, `misMatchStage`, and `flag`. `flag: true` means that stage is a mismatch. `flag: false` means it is cleared.
+
+Legacy migration calls it after each phase 2 stage. A match sends `flag: false`. A mismatch sends `flag: true`.
+
+Verification calls it when a compare finds a mismatch (`flag: true`), and again after all five admin users accept and the correction is committed (`flag: false`). Set `TDR_CALLBACK_URL` only when the path is not `{TDR_BASE_URL}/UpdateMisMatchStatus`. `POST /approvals/retry` resends a failed verification callback without writing again. The operator login (`ADMIN_USERNAME`) still runs the phases.
 
 ```bash
 cp .env.example .env

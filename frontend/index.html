@@ -4,14 +4,14 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>TDR blockchain desk</title>
-  <link rel="stylesheet" href="styles.css?v=20261120b" />
+  <link rel="stylesheet" href="styles.css?v=20261129a" />
 </head>
 <body>
   <section id="loginView" class="login-wrap">
     <form id="loginForm" class="login-card">
       <p class="eyebrow">MP TDR</p>
       <h1>Blockchain desk</h1>
-      <p class="muted">Sign in with the admin account for this server.</p>
+      <p class="muted">Five admin users approve mismatches. The Super Admin only monitors them. The operator account runs the phases.</p>
       <label>Username<input name="username" autocomplete="username" value="admin" required /></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required /></label>
       <p id="loginError" class="form-error" hidden></p>
@@ -29,6 +29,7 @@
         <label>Scheduler URL<input id="apiBase" type="url" required /></label>
         <button type="submit">Connect</button>
         <span id="health" class="pill">offline</span>
+        <span id="who" class="muted"></span>
         <button type="button" id="logout" class="secondary">Sign out</button>
       </form>
     </header>
@@ -39,10 +40,11 @@
         <button type="button" data-screen="verifications">Verifications</button>
         <button type="button" data-screen="jobs">Jobs</button>
         <button type="button" data-screen="run">Run</button>
+        <button type="button" data-screen="approvals">Approvals</button>
       </nav>
       <main id="main"></main>
     </div>
   </div>
-  <script src="app.js?v=20261120b"></script>
+  <script src="app.js?v=20261129a"></script>
 </body>
 </html>

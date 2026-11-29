@@ -41,7 +41,7 @@ class SchedulerApp:
         self.sync = SyncService(settings, tdr, chain, store)
         self.stop = threading.Event()
         self.locks = {name: threading.Lock() for name in ("phase1", "phase2", "phase3")}
-        self.sessions: set[str] = set()
+        self.sessions: dict[str, dict] = {}
         self.runs = RunBoard()
         self._threads = []
 
@@ -117,12 +117,55 @@ class SchedulerApp:
             except Exception:
                 log.exception("schedule tick failed")
 
+    def _nightly(self, now) -> None:
+        """Read-only pass. It records mismatches and does not write to the blockchain."""
+        import os
+
+        raw = os.environ.get("NIGHTLY_VERIFY_HOUR", "").strip()
+        if not raw:
+            return
+        try:
+            hour = int(raw)
+        except ValueError:
+            return
+        if now.hour != hour:
+            return
+        stamp = now.date().isoformat()
+        if self.store.checks().get("_nightly", {}).get("checked_at", "").startswith(stamp):
+            return
+        self.store.save_check("_nightly", {"applicationId": "_nightly", "status": "RUNNING", "checked_at": stamp})
+        threading.Thread(target=self._nightly_run, args=(stamp,), name="nightly-verify", daemon=True).start()
+
+    def _nightly_run(self, stamp: str) -> None:
+        from schedulermp.verify import verify_application
+
+        try:
+            rows = self.tdr.application_list()
+        except Exception:
+            log.exception("nightly verify could not read the TDR application list")
+            return
+        mismatches = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            application_id = str(row.get("application_id") or row.get("applicationid") or "")
+            if not application_id:
+                continue
+            result = verify_application(self.sync, application_id)
+            self.store.save_check(application_id, result)
+            self.record_mismatch(result)
+            if result.get("status") == "MISMATCH":
+                mismatches += 1
+        self.store.save_check("_nightly", {"applicationId": "_nightly", "status": "DONE", "checked_at": stamp, "mismatches": mismatches})
+        log.info("nightly verify finished, %s mismatch(es)", mismatches)
+
     def _tick(self) -> None:
         from datetime import datetime
         from zoneinfo import ZoneInfo
 
         schedule = self.current_schedule()
         now = datetime.now(ZoneInfo(schedule["timezone"]))
+        self._nightly(now)
         legacy = schedule["legacy"]
         if legacy["enabled"]:
             window = active_window(now, legacy["start"], legacy["hours"])
@@ -249,6 +292,109 @@ class SchedulerApp:
         log.info(message)
         result["run"] = control.snapshot()
         return result
+
+    def verify(self, application_id: str) -> dict:
+        from schedulermp.verify import verify_application
+
+        result = verify_application(self.sync, application_id)
+        if result.get("applicationId"):
+            self.store.save_check(result["applicationId"], result)
+            self.record_mismatch(result)
+        return result
+
+    def record_mismatch(self, result: dict) -> dict | None:
+        from schedulermp.approval import deliver, open_case
+        from schedulermp.store import utc_now
+
+        application_id = result.get("applicationId") or ""
+        if not application_id:
+            return None
+        existing = self.store.cases().get(application_id)
+        case, rows = open_case(existing, result, utc_now())
+        if case is None or case is existing:
+            return case
+        self.store.save_case(application_id, case)
+        self._send_callbacks(rows)
+        return case
+
+    def _send_callbacks(self, rows: list) -> None:
+        from schedulermp.approval import deliver
+
+        if not rows:
+            return
+        pending = deliver(self.settings, rows)
+        if pending:
+            self.store.save_callbacks(self.store.callbacks() + pending)
+
+    def retry_callbacks(self) -> dict:
+        from schedulermp.approval import deliver
+
+        waiting = self.store.callbacks()
+        still = deliver(self.settings, waiting)
+        self.store.save_callbacks(still)
+        return {"status": "SUCCESS", "pending": len(still), "retried": len(waiting)}
+
+    def decide_case(self, application_id: str, actor: dict, decision: str, reason: str) -> dict:
+        from schedulermp.approval import callback_rows, decide
+        from schedulermp.store import utc_now
+
+        case = self.store.cases().get(application_id)
+        if not case:
+            raise ValueError("No mismatch is open for that application")
+        updated = decide(case, actor["username"], actor["role"], decision, reason, utc_now())
+        self.store.save_case(application_id, updated)
+        if updated.get("status") == "READY":
+            threading.Thread(
+                target=self._commit_case,
+                args=(application_id,),
+                name=f"commit-{application_id}",
+                daemon=True,
+            ).start()
+        return updated
+
+    def review_case(self, application_id: str, actor: dict, action: str, reason: str) -> dict:
+        from schedulermp.approval import review
+        from schedulermp.store import utc_now
+
+        case = self.store.cases().get(application_id)
+        if not case:
+            raise ValueError("No mismatch is open for that application")
+        updated = review(case, actor["username"], actor["role"], action, reason, utc_now())
+        self.store.save_case(application_id, updated)
+        return updated
+
+    def _commit_case(self, application_id: str) -> None:
+        from schedulermp.approval import callback_rows
+        from schedulermp.store import utc_now
+
+        case = self.store.cases().get(application_id)
+        if not case or case.get("status") != "READY":
+            return
+        case = {**case, "status": "COMMITTING", "updatedAt": utc_now()}
+        self.store.save_case(application_id, case)
+        try:
+            job = self.sync.run_application("live", application_id, force=True)
+        except Exception as exc:
+            log.exception("approved correction failed for %s", application_id)
+            case["status"] = "COMMIT_FAILED"
+            case["commitError"] = str(exc)
+            case["updatedAt"] = utc_now()
+            self.store.save_case(application_id, case)
+            return
+        if job.get("status") != "SUCCESS":
+            case["status"] = "COMMIT_FAILED"
+            case["commitError"] = job.get("last_error") or job.get("status") or "commit failed"
+            case["updatedAt"] = utc_now()
+            self.store.save_case(application_id, case)
+            return
+        case["status"] = "COMMITTED"
+        case["commitError"] = ""
+        case["updatedAt"] = utc_now()
+        case["history"] = list(case.get("history") or []) + [
+            {"at": case["updatedAt"], "action": "COMMITTED", "by": "scheduler", "cycle": case.get("cycle")}
+        ]
+        self.store.save_case(application_id, case)
+        self._send_callbacks(callback_rows(application_id, case.get("mismatches") or [], True))
 
     def run_phase1(self, certificate_no: str = "", limit: int = 0, background: bool = False) -> dict:
         if background:
@@ -397,6 +543,17 @@ def make_handler(app: SchedulerApp):
                 return
             log.info("%s %s %s", self.command, path, status)
 
+        def _session(self) -> dict:
+            header = self.headers.get("Authorization", "")
+            token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+            token = token or self.headers.get("X-Scheduler-Token", "")
+            account = app.sessions.get(token)
+            if isinstance(account, dict):
+                return account
+            if app.settings.scheduler_api_key and self.headers.get("X-API-Key", "") == app.settings.scheduler_api_key:
+                return {"username": "api", "role": "operator"}
+            return {"username": "", "role": ""}
+
         def _authorized(self) -> bool:
             header = self.headers.get("Authorization", "")
             token = header[7:].strip() if header.lower().startswith("bearer ") else ""
@@ -483,6 +640,16 @@ def make_handler(app: SchedulerApp):
             if parsed.path == "/status":
                 self._json(200, app.status())
                 return
+            if parsed.path == "/verify":
+                application_id = query.get("applicationId") or query.get("application_id") or ""
+                self._json(200, app.verify(application_id))
+                return
+            if parsed.path == "/checks":
+                self._json(200, {"checks": app.store.checks()})
+                return
+            if parsed.path == "/approvals":
+                self._json(200, {"approvals": list(app.store.cases().values()), "callbacksPending": len(app.store.callbacks())})
+                return
             if parsed.path == "/verifications":
                 snap = app.store.snapshot()["verifications"]
                 if query.get("certificate"):
@@ -541,23 +708,29 @@ def make_handler(app: SchedulerApp):
             if parsed.path == "/login":
                 username = str(body.get("username") or "")
                 password = str(body.get("password") or "")
-                user_ok = secrets.compare_digest(username, app.settings.admin_username)
-                pass_ok = secrets.compare_digest(password, app.settings.admin_password)
-                if not (user_ok and pass_ok):
+                from schedulermp.approval import authenticate
+
+                account = authenticate(
+                    username,
+                    password,
+                    app.settings.admin_username,
+                    app.settings.admin_password,
+                )
+                if account is None:
                     log.warning("login failed for %s", username or "(blank)")
                     self._json(401, {"status": "FAILED", "message": "Invalid username or password"})
                     return
                 token = secrets.token_urlsafe(32)
-                app.sessions.add(token)
-                log.info("login succeeded for %s", username)
-                self._json(200, {"status": "SUCCESS", "username": username, "token": token})
+                app.sessions[token] = account
+                log.info("login succeeded for %s as %s", username, account["role"])
+                self._json(200, {"status": "SUCCESS", "username": username, "role": account["role"], "token": token})
                 return
             if not self._authorized():
                 return
             if parsed.path == "/logout":
                 header = self.headers.get("Authorization", "")
                 token = header[7:].strip() if header.lower().startswith("bearer ") else ""
-                app.sessions.discard(token)
+                app.sessions.pop(token, None)
                 self._json(200, {"status": "SUCCESS", "message": "Signed out"})
                 return
             try:
@@ -565,6 +738,33 @@ def make_handler(app: SchedulerApp):
                 limit = _limit(body, query)
                 force = _flag(body.get("force") if "force" in body else query.get("force"))
                 background = _flag(body.get("background") or query.get("background"))
+                if parsed.path == "/approvals/decision":
+                    account = self._session()
+                    updated = app.decide_case(
+                        str(body.get("applicationId") or ""),
+                        account,
+                        str(body.get("decision") or ""),
+                        str(body.get("reason") or ""),
+                    )
+                    self._json(200, updated)
+                    return
+                if parsed.path == "/approvals/review":
+                    account = self._session()
+                    updated = app.review_case(
+                        str(body.get("applicationId") or ""),
+                        account,
+                        str(body.get("action") or ""),
+                        str(body.get("reason") or ""),
+                    )
+                    self._json(200, updated)
+                    return
+                if parsed.path == "/approvals/retry":
+                    self._json(200, app.retry_callbacks())
+                    return
+                if parsed.path == "/verify":
+                    application_id = str(body.get("applicationId") or body.get("application_id") or "")
+                    self._json(200, app.verify(application_id))
+                    return
                 if parsed.path == "/run/phase1":
                     result = app.run_phase1(
                         _text(body.get("certificate") or query.get("certificate")),
@@ -602,6 +802,9 @@ def make_handler(app: SchedulerApp):
                     phase, name = action
                     self._json(200, app.run_command(phase, name))
                     return
+            except PermissionError as exc:
+                self._json(403, {"status": "FAILED", "message": str(exc)})
+                return
             except RunBusy as exc:
                 log.info("%s busy: %s", parsed.path, exc)
                 self._json(409, {"status": "FAILED", "message": str(exc)})
