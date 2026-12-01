@@ -73,6 +73,7 @@ class SyncService:
     def certificate_index(self) -> dict[str, dict]:
         if self._index is not None:
             return self._index
+        log.info("loading certificate number list")
         numbers = self.tdr.certificate_numbers()
         index: dict[str, dict] = {}
         log.info("building certificate index for %s certificate(s)", len(numbers))
@@ -112,6 +113,7 @@ class SyncService:
                 lambda certificate_no=certificate_no: self.tdr.owner_by_certificate(certificate_no),
             )
         if scan_certs and not bundle.drcs:
+            log.info("application %s has no DRC rows, scanning the certificate index", application_id)
             for payload in self.certificate_index().values():
                 if application_id in _application_ids(payload):
                     bundle.absorb(payload)
@@ -119,6 +121,7 @@ class SyncService:
         return bundle
 
     def _safe_absorb(self, bundle: Bundle, label: str, fetch) -> None:
+        log.info("loading %s for %s", label, bundle.application_id)
         try:
             bundle.absorb(fetch())
         except ApiError as exc:

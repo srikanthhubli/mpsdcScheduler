@@ -152,6 +152,7 @@ class HttpClient:
         while True:
             started = time.monotonic()
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            log.info("%s %s %s waiting, timeout %ss", self.name, method, target, self.timeout)
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl) as resp:
                     raw = resp.read().decode("utf-8")

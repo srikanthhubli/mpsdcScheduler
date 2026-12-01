@@ -19,21 +19,26 @@ def verify_application(service: SyncService, application_id: str) -> dict:
     application_id = _text(application_id)
     if not application_id:
         return _done(False, "", "FAILED", "applicationId is required", [])
+    log.info("verify %s loading TDR", application_id)
     try:
         bundle = service.load_bundle(application_id, [], [], scan_certs=True)
     except Exception as exc:
         log.warning("verify %s could not read TDR: %s", application_id, exc)
         return _done(False, application_id, "FAILED", str(exc), [])
     if not bundle.generating:
+        log.info("verify %s NOT_FOUND: no generating area", application_id)
         return _done(False, application_id, "NOT_FOUND", "TDR has no generating area for this application.", [])
+    log.info("verify %s loaded %s owner(s), %s DRC(s)", application_id, len(bundle.owners), len(bundle.drcs))
 
     mismatches: list[dict] = []
     chain_api = "GET /Agency/GetApplicationDetails"
+    log.info("verify %s comparing generating area", application_id)
     chain_status, chain_body = service.chain.get(
         "/Agency/GetApplicationDetails",
         {"applicationid": application_id},
     )
     if is_missing(chain_status, chain_body):
+        log.info("verify %s NOT_FOUND: application is not on the blockchain", application_id)
         return _done(True, application_id, "NOT_FOUND", "Application is not on the blockchain.", [])
 
     mismatches.extend(
@@ -44,8 +49,9 @@ def verify_application(service: SyncService, application_id: str) -> dict:
             blockchain_api=chain_api,
         )
     )
-    for owner in bundle.owners:
+    for index, owner in enumerate(bundle.owners, 1):
         owner_id = _owner(owner)
+        log.info("verify %s owner %s of %s (%s)", application_id, index, len(bundle.owners), owner_id)
         status, body, api = _chain_read(
             service.chain,
             "get_owner",
@@ -66,8 +72,9 @@ def verify_application(service: SyncService, application_id: str) -> dict:
                 owner_id=owner_id,
             )
         )
-    for drc in bundle.drcs:
+    for index, drc in enumerate(bundle.drcs, 1):
         number = _certificate(drc)
+        log.info("verify %s DRC %s of %s (%s)", application_id, index, len(bundle.drcs), number)
         status, body, api = _chain_read(
             service.chain,
             "get_drc",
@@ -89,7 +96,9 @@ def verify_application(service: SyncService, application_id: str) -> dict:
             continue
         mismatches.extend(_fields("DRC", drc_canonical(drc), drc_canonical(match), blockchain_api=api))
     if mismatches:
+        log.info("verify %s MISMATCH %s field(s)", application_id, len(mismatches))
         return _done(True, application_id, "MISMATCH", f"{len(mismatches)} field(s) differ.", mismatches)
+    log.info("verify %s MATCH", application_id)
     return _done(True, application_id, "MATCH", "Application matches the blockchain.", [])
 
 
