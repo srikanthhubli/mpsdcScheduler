@@ -6,8 +6,11 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+
+from schedulermp.dailylog import append_log_line, latest_log_file
 
 SERVICE = "tdr-scheduler"
 RESTART_SEC = 3
@@ -33,7 +36,7 @@ def serve_pid_path() -> Path:
 
 
 def log_path() -> Path:
-    return run_dir() / "scheduler.log"
+    return latest_log_file()
 
 
 def read_pid(path: Path) -> int:
@@ -121,10 +124,9 @@ def start() -> None:
     os.chdir(package_root())
     null = os.open(os.devnull, os.O_RDONLY)
     os.dup2(null, 0)
+    os.dup2(null, 1)
+    os.dup2(null, 2)
     os.close(null)
-    handle = open(log_path(), "a", encoding="utf-8", buffering=1)
-    os.dup2(handle.fileno(), 1)
-    os.dup2(handle.fileno(), 2)
     write_pid(keeper_pid_path(), os.getpid())
     _supervise()
 
@@ -144,15 +146,26 @@ def _supervise() -> None:
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
     while not stopping["value"]:
-        print(f"scheduler starting", flush=True)
-        proc = subprocess.Popen([sys.executable, "-m", "schedulermp", "serve"], cwd=package_root(), env=env)
+        append_log_line("scheduler starting")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "schedulermp", "serve"],
+            cwd=package_root(),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
         current["proc"] = proc
         write_pid(serve_pid_path(), proc.pid)
+        pump = threading.Thread(target=_copy_output, args=(proc,), daemon=True)
+        pump.start()
         code = proc.wait()
+        pump.join(timeout=2)
         clear_pid(serve_pid_path())
         if stopping["value"]:
             break
-        print(f"scheduler exited {code}, restarting in {RESTART_SEC}s", flush=True)
+        append_log_line(f"scheduler exited {code}, restarting in {RESTART_SEC}s")
         time.sleep(RESTART_SEC)
     clear_pid(keeper_pid_path())
 
@@ -181,6 +194,14 @@ def stop() -> None:
     clear_pid(keeper_pid_path())
     clear_pid(serve_pid_path())
     print("scheduler stopped")
+
+
+def _copy_output(proc: subprocess.Popen) -> None:
+    stream = proc.stdout
+    if stream is None:
+        return
+    for line in stream:
+        append_log_line(line)
 
 
 def status() -> None:

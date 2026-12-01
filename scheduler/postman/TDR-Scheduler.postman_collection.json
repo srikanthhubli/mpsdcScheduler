@@ -238,7 +238,7 @@
         "header": [{"key": "Content-Type", "value": "application/json"}],
         "body": {"mode": "raw", "raw": "{\n  \"applicationId\": \"{{applicationId}}\"\n}"},
         "url": "{{baseUrl}}/verify",
-        "description": "Compares blockchain-managed fields for one application. Does not write to the chain. A blank blockchain value is not a mismatch. A missing application returns NOT_FOUND."
+        "description": "Compares blockchain-managed fields for one application. Does not write to the chain. MATCH returns only the status. MISMATCH returns the differing fields. A blank blockchain value is not a mismatch. A missing application returns NOT_FOUND."
       }
     },
     {

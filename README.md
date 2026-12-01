@@ -42,7 +42,7 @@ chmod +x tdrctl
 ./tdrctl logs -f
 ```
 
-`./tdrctl restart` stops it and starts it again. `./tdrctl stop` stops it. The log file is `scheduler/data/scheduler.log`.
+`./tdrctl restart` stops it and starts it again. `./tdrctl stop` stops it. Logs are one file per day: `scheduler/data/logs/scheduler-YYYY-MM-DD.log`. `./tdrctl logs` shows today's file. Files older than 14 days are removed.
 
 To start it again after a reboot, as root:
 

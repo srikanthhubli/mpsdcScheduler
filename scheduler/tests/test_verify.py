@@ -28,12 +28,14 @@ class VerifyTests(unittest.TestCase):
         result = verify_application(self.service(chain), "TDR202471184557197")
         self.assertTrue(result["verified"])
         self.assertEqual(result["status"], "MATCH")
+        self.assertEqual(result["message"], "All blockchain-managed fields match.")
         self.assertNotIn("mismatches", result)
 
     def test_blank_blockchain_value_is_not_a_mismatch(self):
         chain = BlankChain(drc=drc_body(TDR_DRC["data"][0]["certificate_details"][0]))
         result = verify_application(self.service(chain), "TDR202471184557197")
         self.assertFalse(result["verified"])
+        self.assertEqual(result["message"], "Blockchain data mismatch detected.")
         fields = [row["field"] for row in result["mismatches"]]
         self.assertIn("project_name", fields)
         self.assertNotIn("samagra", fields)
@@ -41,6 +43,7 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(project["tdrDatabaseValue"], "Mhow Naka to Tori Corner")
         self.assertEqual(project["blockchainValue"], "Other project")
         self.assertEqual(project["stage"], "GENERATING_AREA")
+        self.assertNotIn("blockchainApi", project)
 
     def test_missing_application_is_not_a_match(self):
         class Missing(FakeChain):

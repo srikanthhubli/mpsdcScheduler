@@ -4,9 +4,11 @@ import argparse
 import json
 import logging
 import os
+import sys
 
 from schedulermp.chain import ChainClient
 from schedulermp.config import load_settings
+from schedulermp.dailylog import DailyFileHandler
 from schedulermp.server import SchedulerApp, serve
 from schedulermp.store import StateStore
 from schedulermp.tdr import TdrClient
@@ -37,10 +39,14 @@ def configure_logging() -> None:
     if not isinstance(level, int):
         level = logging.INFO
         level_name = "INFO"
+    handlers: list[logging.Handler] = [DailyFileHandler()]
+    if sys.stderr.isatty():
+        handlers.append(logging.StreamHandler())
     logging.basicConfig(
         level=level,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S",
+        handlers=handlers,
     )
     logging.getLogger("schedulermp").setLevel(level)
     logging.getLogger("schedulermp").info("log level %s", level_name)

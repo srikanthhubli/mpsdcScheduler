@@ -371,10 +371,28 @@ Content-Type: application/json
 { "applicationId": "TDR202471184557197" }
 ```
 
+A match returns only the status. A mismatch returns the differing fields and does not include the rest of the application.
+
 Match:
 
 ```json
-{ "success": true, "verified": true, "applicationId": "TDR202471184557197", "status": "MATCH", "message": "Application matches the blockchain." }
+{ "success": true, "verified": true, "applicationId": "TDR202471184557197", "status": "MATCH", "message": "All blockchain-managed fields match." }
+```
+
+Mismatch:
+
+```json
+{
+  "success": true,
+  "verified": false,
+  "applicationId": "TDR202471184557197",
+  "status": "MISMATCH",
+  "message": "Blockchain data mismatch detected.",
+  "mismatches": [
+    { "stage": "GENERATING_AREA", "field": "project_name", "blockchainValue": "Other project", "tdrDatabaseValue": "Mhow Naka to Tori Corner" },
+    { "stage": "OWNER_DETAIL", "field": "owner_name", "ownerId": "101", "blockchainValue": "Other", "tdrDatabaseValue": "Ashok Rathore" }
+  ]
+}
 ```
 
 ## GET /checks
