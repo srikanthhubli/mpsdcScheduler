@@ -825,13 +825,16 @@ function approvalRow(item) {
     return `${name}: ${vote ? vote.decision : "pending"}`;
   }).join(" · ");
   const fields = shownMismatches(item.mismatches).map(mismatchLine).join("<br>") || "No compared field differs.";
+  const reason = item.commitError
+    ? `<tr><td colspan="5" class="form-error">Commit failed: ${escapeHtml(item.commitError)}</td></tr>`
+    : "";
   return `<tr>
     <td>${escapeHtml(item.applicationId)}</td>
     <td>${pill(item.status)}</td>
     <td>${escapeHtml(voteText)}</td>
     <td>${fields}</td>
     <td>${approvalActions(item)}</td>
-  </tr>`;
+  </tr>${reason}`;
 }
 
 function mismatchLine(row) {

@@ -139,7 +139,7 @@ td:last-child, th:last-child { text-align: right; white-space: nowrap; }
 
 .pill { display: inline-flex; align-items: center; height: 24px; border-radius: 999px; padding: 0 8px; font-size: 12px; background: #ece7dc; white-space: nowrap; }
 .pill.ok, .MATCH, .SUCCESS, .SKIPPED { background: #e5f4ea; color: var(--ok); }
-.pill.bad, .MISMATCH, .FAILED, .NOT_FOUND { background: #f8e6e6; color: var(--bad); }
+.pill.bad, .MISMATCH, .FAILED, .NOT_FOUND, .COMMIT_FAILED { background: #f8e6e6; color: var(--bad); }
 .pill.warn, .API_FAILURE, .DRY_RUN, .IN_PROGRESS, .STOPPED, .STOPPING, .PAUSED { background: #f8ecd9; color: var(--warn); }
 #health.ok { background: #e5f4ea; color: var(--ok); }
 #health.bad { background: #f8e6e6; color: var(--bad); }
