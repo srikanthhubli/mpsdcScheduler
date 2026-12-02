@@ -81,7 +81,7 @@ def verify_application(service: SyncService, application_id: str) -> dict:
             "GET /Agency/GetDRCDetails",
         )
         if is_missing(status, body):
-            mismatches.append(_row("DRC", "certificate_no", None, number))
+            mismatches.append(_row("DRC", "certificate_no", None, number, "", number))
             continue
         rows = _drc_rows(body)
         wanted = _owner(drc)
@@ -89,9 +89,9 @@ def verify_application(service: SyncService, application_id: str) -> dict:
         if match is None and len(rows) == 1:
             match = rows[0]
         if match is None:
-            mismatches.append(_row("DRC", "certificate_no", None, number, wanted))
+            mismatches.append(_row("DRC", "certificate_no", None, number, wanted, number))
             continue
-        mismatches.extend(_fields("DRC", drc_canonical(drc), drc_canonical(match)))
+        mismatches.extend(_fields("DRC", drc_canonical(drc), drc_canonical(match), wanted, number))
     if mismatches:
         log.info("verify %s MISMATCH %s field(s)", application_id, len(mismatches))
         return _done(True, application_id, "MISMATCH", "Blockchain data mismatch detected.", mismatches)
@@ -120,24 +120,26 @@ def _drc_rows(body: dict) -> list[dict]:
     return [body]
 
 
-def _fields(stage: str, expected: dict, actual: dict, owner_id: str = "") -> list[dict]:
+def _fields(stage: str, expected: dict, actual: dict, owner_id: str = "", certificate_no: str = "") -> list[dict]:
     found = []
     for field, tdr_value in expected.items():
         chain_value = actual.get(field, "")
         if chain_value in ("", None):
             continue
         if tdr_value != chain_value:
-            found.append(_row(stage, field, chain_value, tdr_value, owner_id))
+            found.append(_row(stage, field, chain_value, tdr_value, owner_id, certificate_no))
     return found
 
 
-def _row(stage: str, field: str, blockchain_value, tdr_value, owner_id: str = "") -> dict:
+def _row(stage: str, field: str, blockchain_value, tdr_value, owner_id: str = "", certificate_no: str = "") -> dict:
     row = {"stage": stage}
     if owner_id:
         row["ownerId"] = owner_id
+    if certificate_no:
+        row["certificateNo"] = certificate_no
     row["field"] = field
-    row["blockchainValue"] = blockchain_value if blockchain_value != "" else None
-    row["tdrDatabaseValue"] = tdr_value if tdr_value != "" else None
+    row["blockchainValue"] = None if blockchain_value in ("", None) else blockchain_value
+    row["tdrDatabaseValue"] = None if tdr_value in ("", None) else tdr_value
     return row
 
 

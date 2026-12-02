@@ -105,6 +105,8 @@ def diff_maps(
     chain_sources = chain_sources or {}
     for key, left in expected.items():
         right = actual.get(key, "")
+        if right in ("", None):
+            continue
         if left != right:
             tdr_source = tdr_sources.get(key) or {}
             chain_source = chain_sources.get(key) or {}

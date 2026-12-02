@@ -66,6 +66,7 @@ def _signature(mismatches: list) -> str:
             "stage": row.get("stage"),
             "field": row.get("field"),
             "ownerId": row.get("ownerId"),
+            "certificateNo": row.get("certificateNo"),
             "blockchainValue": row.get("blockchainValue"),
             "tdrDatabaseValue": row.get("tdrDatabaseValue"),
         }

@@ -764,7 +764,7 @@ function approvalRow(item) {
     const vote = votes[name];
     return `${name}: ${vote ? vote.decision : "pending"}`;
   }).join(" · ");
-  const fields = (item.mismatches || []).map((row) => escapeHtml(`${row.stage} ${row.field}: ${row.blockchainValue} → ${row.tdrDatabaseValue}`)).join("<br>");
+  const fields = (item.mismatches || []).map(mismatchLine).join("<br>");
   return `<tr>
     <td>${escapeHtml(item.applicationId)}</td>
     <td>${pill(item.status)}</td>
@@ -772,6 +772,13 @@ function approvalRow(item) {
     <td>${fields}</td>
     <td>${approvalActions(item)}</td>
   </tr>`;
+}
+
+function mismatchLine(row) {
+  const where = [row.stage, row.certificateNo ? `certificate ${row.certificateNo}` : "", row.ownerId ? `owner ${row.ownerId}` : ""].filter(Boolean).join(" · ");
+  const chain = row.blockchainValue == null || row.blockchainValue === "" ? "not on blockchain" : row.blockchainValue;
+  const tdr = row.tdrDatabaseValue == null || row.tdrDatabaseValue === "" ? "blank" : row.tdrDatabaseValue;
+  return escapeHtml(`${where} · ${row.field}: TDR ${tdr} → blockchain ${chain}`);
 }
 
 function approvalActions(item) {
