@@ -29,6 +29,7 @@ class StateStore:
         loaded.setdefault("checks", {})
         loaded.setdefault("cases", {})
         loaded.setdefault("callbacks", [])
+        loaded.setdefault("accounts", None)
         return loaded
 
     def _save(self) -> None:
@@ -60,6 +61,7 @@ class StateStore:
             checks = json.loads(json.dumps(self.data.get("checks") or {}))
             cases = json.loads(json.dumps(self.data.get("cases") or {}))
             callbacks = json.loads(json.dumps(self.data.get("callbacks") or []))
+            accounts = json.loads(json.dumps(self.data.get("accounts"))) if self.data.get("accounts") else None
         return {
             "verifications": verifications,
             "jobs": jobs,
@@ -67,6 +69,7 @@ class StateStore:
             "checks": checks,
             "cases": cases,
             "callbacks": callbacks,
+            "accounts": accounts,
         }
 
     def verification(self, certificate_no: str) -> dict | None:
@@ -140,6 +143,19 @@ class StateStore:
         saved = json.loads(json.dumps(rows))
         with self._lock:
             self.data["callbacks"] = saved
+            payload, generation = self._payload()
+        self._write(payload, generation)
+        return saved
+
+    def accounts(self) -> dict | None:
+        with self._lock:
+            current = self.data.get("accounts")
+            return json.loads(json.dumps(current)) if current else None
+
+    def save_accounts(self, directory: dict) -> dict:
+        saved = json.loads(json.dumps(directory))
+        with self._lock:
+            self.data["accounts"] = saved
             payload, generation = self._payload()
         self._write(payload, generation)
         return saved

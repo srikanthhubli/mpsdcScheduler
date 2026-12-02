@@ -105,8 +105,9 @@ def open_case(existing: dict | None, verification: dict, checked_at: str) -> tup
     return case, callback_rows(application_id, mismatches, False)
 
 
-def decide(case: dict, username: str, role: str, decision: str, reason: str, at: str) -> dict:
-    if role != "admin" or username not in approver_names():
+def decide(case: dict, username: str, role: str, decision: str, reason: str, at: str, approvers: list[str] | None = None) -> dict:
+    names = approvers if approvers is not None else approver_names()
+    if role != "admin" or username not in names:
         raise PermissionError("Only the five admin users can accept or reject a mismatch")
     if case.get("status") != "PENDING":
         raise ValueError(f"This mismatch is {case.get('status')}")
@@ -125,7 +126,7 @@ def decide(case: dict, username: str, role: str, decision: str, reason: str, at:
     if decision == "REJECT":
         updated["status"] = "REJECTED"
         return updated
-    if _all_accepted(updated):
+    if _all_accepted(updated, names):
         updated["status"] = "READY"
     return updated
 
@@ -152,9 +153,9 @@ def review(case: dict, username: str, role: str, action: str, reason: str, at: s
     return updated
 
 
-def _all_accepted(case: dict) -> bool:
+def _all_accepted(case: dict, names: list[str] | None = None) -> bool:
     votes = case.get("votes") or {}
-    names = approver_names()
+    names = approver_names() if names is None else names
     return len(names) == 5 and all(votes.get(name, {}).get("decision") == "ACCEPT" for name in names)
 
 
@@ -177,3 +178,82 @@ def deliver(settings, rows: list[dict]) -> list[dict]:
             log.warning("verification callback failed for %s: %s", body.get("application_id"), exc)
             pending.append({**body, "delivery": "PENDING", "error": str(exc)})
     return pending
+
+
+def default_directory(operator_user: str, operator_password: str) -> dict:
+    return {
+        "operator": {"username": operator_user, "password": operator_password},
+        "superadmin": {
+            "username": os.environ.get("SUPERADMIN_USERNAME", "superadmin"),
+            "password": os.environ.get("SUPERADMIN_PASSWORD", "admin"),
+        },
+        "admins": approval_accounts(),
+    }
+
+
+def directory_or_default(saved: dict | None, operator_user: str, operator_password: str) -> dict:
+    admins = (saved or {}).get("admins") or []
+    operator = (saved or {}).get("operator") or {}
+    superadmin = (saved or {}).get("superadmin") or {}
+    if len(admins) == 5 and operator.get("username") and operator.get("password") and superadmin.get("username") and superadmin.get("password"):
+        return {"operator": dict(operator), "superadmin": dict(superadmin), "admins": [dict(row) for row in admins]}
+    return default_directory(operator_user, operator_password)
+
+
+def reported_mismatches(rows: list) -> list:
+    """A missing certificate or owner means that upload has not happened yet."""
+    hidden = {"certificate_no", "owner_id"}
+    return [
+        row
+        for row in rows or []
+        if not (row.get("field") in hidden and row.get("blockchainValue") in (None, ""))
+    ]
+
+
+def public_accounts(directory: dict) -> list[dict]:
+    rows = [
+        {"role": "operator", "username": directory["operator"]["username"]},
+        {"role": "superadmin", "username": directory["superadmin"]["username"]},
+    ]
+    rows.extend({"role": "admin", "username": row["username"]} for row in directory["admins"])
+    return rows
+
+
+def authenticate_directory(directory: dict, username: str, password: str) -> dict | None:
+    for role in ("operator", "superadmin"):
+        account = directory[role]
+        if account["username"] == username and account["password"] == password:
+            return {"username": username, "role": role}
+    for account in directory["admins"]:
+        if account["username"] == username and account["password"] == password:
+            return {"username": username, "role": "admin"}
+    return None
+
+
+def update_login(directory: dict, role: str, username: str, new_username: str, password: str) -> dict:
+    role = role.strip().lower()
+    if role not in {"operator", "superadmin", "admin"}:
+        raise ValueError("role must be operator, admin, or superadmin")
+    current = username.strip()
+    renamed = (new_username or username).strip()
+    secret = password.strip()
+    if not current or not renamed or not secret:
+        raise ValueError("username and password are required")
+    updated = {
+        "operator": dict(directory["operator"]),
+        "superadmin": dict(directory["superadmin"]),
+        "admins": [dict(row) for row in directory["admins"]],
+    }
+    if role == "admin":
+        match = next((row for row in updated["admins"] if row["username"] == current), None)
+    else:
+        match = updated[role] if updated[role]["username"] == current else None
+    if match is None:
+        raise ValueError(f"No {role} account named {current}")
+    taken = [updated["operator"]["username"], updated["superadmin"]["username"]]
+    taken.extend(row["username"] for row in updated["admins"])
+    if renamed != current and renamed in taken:
+        raise ValueError(f"{renamed} is already used")
+    match["username"] = renamed
+    match["password"] = secret
+    return updated

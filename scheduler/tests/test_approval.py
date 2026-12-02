@@ -31,6 +31,29 @@ class ApprovalTests(unittest.TestCase):
         committed = callback_rows("TDR1", case["mismatches"], True)
         self.assertFalse(committed[0]["flag"])
 
+    def test_superadmin_can_replace_a_user_id_and_password(self):
+        from schedulermp.approval import authenticate_directory, update_login
+
+        directory = {
+            "operator": {"username": "admin", "password": "admin"},
+            "superadmin": {"username": "superadmin", "password": "admin"},
+            "admins": [{"username": f"admin{index}", "password": "admin"} for index in range(1, 6)],
+        }
+        updated = update_login(directory, "admin", "admin1", "dept1", "secret")
+        self.assertIsNone(authenticate_directory(updated, "admin1", "admin"))
+        self.assertEqual(authenticate_directory(updated, "dept1", "secret")["role"], "admin")
+        self.assertEqual(len(updated["admins"]), 5)
+
+    def test_a_certificate_not_sent_to_the_chain_is_not_a_mismatch(self):
+        from schedulermp.approval import reported_mismatches
+
+        rows = reported_mismatches([
+            {"stage": "DRC", "field": "certificate_no", "certificateNo": "DRC/Indore/2026/00100", "blockchainValue": None, "tdrDatabaseValue": "DRC/Indore/2026/00100"},
+            {"stage": "DRC", "field": "flg", "certificateNo": "DRC/Indore/2026/00098", "ownerId": "386", "blockchainValue": "FIRST_OWNER", "tdrDatabaseValue": "UTILIZATION_OWNER"},
+        ])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["field"], "flg")
+
     def test_one_rejection_stops_the_commit(self):
         case, _rows = open_case(None, MISMATCH, "2026-11-29T00:00:00Z")
         case = decide(case, "admin1", "admin", "REJECT", "wrong owner", "2026-11-29T00:00:01Z")

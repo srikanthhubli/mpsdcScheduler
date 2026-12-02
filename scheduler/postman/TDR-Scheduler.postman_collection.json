@@ -271,6 +271,25 @@
       }
     },
     {
+      "name": "List logins",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/accounts",
+        "description": "Super Admin only. Returns user ids and roles. Passwords are not included."
+      }
+    },
+    {
+      "name": "Update login",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "body": {"mode": "raw", "raw": "{\n  \"role\": \"admin\",\n  \"username\": \"admin1\",\n  \"newUsername\": \"admin1\",\n  \"password\": \"new-password\"\n}"},
+        "url": "{{baseUrl}}/accounts",
+        "description": "Super Admin only. username is the current user id. newUsername can stay the same. password is the replacement password. role is operator, admin, or superadmin."
+      }
+    },
+    {
       "name": "Retry callbacks",
       "request": {
         "method": "POST",

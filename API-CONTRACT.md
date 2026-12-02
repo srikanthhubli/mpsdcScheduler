@@ -361,7 +361,7 @@ Returns the same object as a successful `POST /schedule`. No TDR or MPSDC call.
 
 ## POST /verify
 
-Read-only compare of one application. A blank blockchain value is not a mismatch. A missing chain record is `NOT_FOUND`, not a match. A `MISMATCH` also opens an approval case and calls TDR `UpdateMisMatchStatus` with `flag: true`.
+Read-only compare of one application. A blank blockchain value is not a mismatch. A certificate or owner that has not been sent through its upload API is not a mismatch. The whole application is `NOT_FOUND` only when the application itself is not on the blockchain. A `MISMATCH` also opens an approval case and calls TDR `UpdateMisMatchStatus` with `flag: true`.
 
 ```http
 POST /verify

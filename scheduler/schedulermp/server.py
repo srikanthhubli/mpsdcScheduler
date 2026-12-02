@@ -334,6 +334,15 @@ class SchedulerApp:
         self.store.save_callbacks(still)
         return {"status": "SUCCESS", "pending": len(still), "retried": len(waiting)}
 
+    def login_directory(self) -> dict:
+        from schedulermp.approval import directory_or_default
+
+        current = self.store.accounts()
+        directory = directory_or_default(current, self.settings.admin_username, self.settings.admin_password)
+        if not current or len(current.get("admins") or []) != 5:
+            self.store.save_accounts(directory)
+        return directory
+
     def decide_case(self, application_id: str, actor: dict, decision: str, reason: str) -> dict:
         from schedulermp.approval import callback_rows, decide
         from schedulermp.store import utc_now
@@ -341,7 +350,15 @@ class SchedulerApp:
         case = self.store.cases().get(application_id)
         if not case:
             raise ValueError("No mismatch is open for that application")
-        updated = decide(case, actor["username"], actor["role"], decision, reason, utc_now())
+        updated = decide(
+            case,
+            actor["username"],
+            actor["role"],
+            decision,
+            reason,
+            utc_now(),
+            [row["username"] for row in self.login_directory()["admins"]],
+        )
         self.store.save_case(application_id, updated)
         if updated.get("status") == "READY":
             threading.Thread(
@@ -648,7 +665,26 @@ def make_handler(app: SchedulerApp):
                 self._json(200, {"checks": app.store.checks()})
                 return
             if parsed.path == "/approvals":
-                self._json(200, {"approvals": list(app.store.cases().values()), "callbacksPending": len(app.store.callbacks())})
+                from schedulermp.approval import reported_mismatches
+
+                approvals = []
+                for case in app.store.cases().values():
+                    row = dict(case)
+                    row["mismatches"] = reported_mismatches(case.get("mismatches"))
+                    approvals.append(row)
+                self._json(200, {
+                    "approvals": approvals,
+                    "approvers": [row["username"] for row in app.login_directory()["admins"]],
+                    "callbacksPending": len(app.store.callbacks()),
+                })
+                return
+            if parsed.path == "/accounts":
+                from schedulermp.approval import public_accounts
+
+                account = self._session()
+                if account.get("role") != "superadmin":
+                    raise PermissionError("Only the Super Admin can view accounts")
+                self._json(200, {"accounts": public_accounts(app.login_directory())})
                 return
             if parsed.path == "/verifications":
                 snap = app.store.snapshot()["verifications"]
@@ -708,14 +744,9 @@ def make_handler(app: SchedulerApp):
             if parsed.path == "/login":
                 username = str(body.get("username") or "")
                 password = str(body.get("password") or "")
-                from schedulermp.approval import authenticate
+                from schedulermp.approval import authenticate_directory
 
-                account = authenticate(
-                    username,
-                    password,
-                    app.settings.admin_username,
-                    app.settings.admin_password,
-                )
+                account = authenticate_directory(app.login_directory(), username, password)
                 if account is None:
                     log.warning("login failed for %s", username or "(blank)")
                     self._json(401, {"status": "FAILED", "message": "Invalid username or password"})
@@ -760,6 +791,26 @@ def make_handler(app: SchedulerApp):
                     return
                 if parsed.path == "/approvals/retry":
                     self._json(200, app.retry_callbacks())
+                    return
+                if parsed.path == "/accounts":
+                    from schedulermp.approval import public_accounts, update_login
+
+                    account = self._session()
+                    if account.get("role") != "superadmin":
+                        raise PermissionError("Only the Super Admin can change a user id or password")
+                    directory = update_login(
+                        app.login_directory(),
+                        str(body.get("role") or ""),
+                        str(body.get("username") or ""),
+                        str(body.get("newUsername") or ""),
+                        str(body.get("password") or ""),
+                    )
+                    app.store.save_accounts(directory)
+                    renamed = str(body.get("newUsername") or body.get("username") or "").strip()
+                    if account.get("username") == str(body.get("username") or "").strip() and renamed:
+                        account["username"] = renamed
+                    log.info("account updated %s %s", body.get("role"), renamed)
+                    self._json(200, {"status": "SUCCESS", "accounts": public_accounts(directory)})
                     return
                 if parsed.path == "/verify":
                     application_id = str(body.get("applicationId") or body.get("application_id") or "")

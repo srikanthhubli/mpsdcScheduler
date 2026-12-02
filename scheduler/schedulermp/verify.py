@@ -1,7 +1,7 @@
 """Read-only comparison of one TDR application with the blockchain.
 
-A blank value on the blockchain is not a mismatch. A record that is not on the
-blockchain is not reported as a match. This call does not write to the chain.
+A blank value on the blockchain is not a mismatch. A certificate or owner that has not
+been sent through its upload API is not a mismatch. This call does not write to the chain.
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ def verify_application(service: SyncService, application_id: str) -> dict:
             "GET /api/tdr/owners/{ownerId}",
         )
         if is_missing(status, body):
-            mismatches.append(_row("OWNER_DETAIL", "owner_id", None, owner_id, owner_id))
+            log.info("verify %s owner %s has not been sent to the blockchain", application_id, owner_id)
             continue
         mismatches.extend(
             _fields(
@@ -81,7 +81,7 @@ def verify_application(service: SyncService, application_id: str) -> dict:
             "GET /Agency/GetDRCDetails",
         )
         if is_missing(status, body):
-            mismatches.append(_row("DRC", "certificate_no", None, number, "", number))
+            log.info("verify %s certificate %s has not been sent to the blockchain", application_id, number)
             continue
         rows = _drc_rows(body)
         wanted = _owner(drc)
@@ -89,7 +89,11 @@ def verify_application(service: SyncService, application_id: str) -> dict:
         if match is None and len(rows) == 1:
             match = rows[0]
         if match is None:
-            mismatches.append(_row("DRC", "certificate_no", None, number, wanted, number))
+            chain_owner = next((_owner(row) for row in rows if _owner(row)), "")
+            if chain_owner and chain_owner != wanted:
+                mismatches.append(_row("DRC", "owner_id", chain_owner, wanted, wanted, number))
+            else:
+                log.info("verify %s certificate %s has no matching owner on the blockchain yet", application_id, number)
             continue
         mismatches.extend(_fields("DRC", drc_canonical(drc), drc_canonical(match), wanted, number))
     if mismatches:

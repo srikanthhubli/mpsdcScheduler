@@ -741,6 +741,63 @@ function escapeHtml(value) {
 }
 function escapeAttr(value) { return escapeHtml(value); }
 
+function shownMismatches(rows) {
+  return (rows || []).filter((row) => {
+    const missingRecord = (row.field === "certificate_no" || row.field === "owner_id") && (row.blockchainValue == null || row.blockchainValue === "");
+    return !missingRecord;
+  });
+}
+
+function accountEditor() {
+  const accounts = state.accounts || [];
+  const options = accounts.map((row) => `<option value="${escapeAttr(row.role)}:${escapeAttr(row.username)}">${escapeHtml(row.role)} · ${escapeHtml(row.username)}</option>`).join("");
+  return `<section class="panel">
+    <h2>User ids and passwords</h2>
+    <p class="muted">Super Admin can change the operator, the five admin users, and the Super Admin login. The new password replaces the saved one.</p>
+    <form id="accountForm" class="grid">
+      <label>Account<select name="account">${options || `<option value="">Loading accounts</option>`}</select></label>
+      <label>New user id<input name="newUsername" placeholder="Leave blank to keep the current id" /></label>
+      <label>New password<input name="password" type="password" required /></label>
+      <button type="submit">Save login</button>
+    </form>
+  </section>`;
+}
+
+async function loadAccounts() {
+  if (state.role !== "superadmin") return;
+  try {
+    state.accounts = (await api("/accounts")).accounts || [];
+  } catch (_error) {
+    state.accounts = [];
+  }
+}
+
+async function saveAccount(event) {
+  event.preventDefault();
+  const form = new FormData(event.target);
+  const selected = String(form.get("account") || "");
+  const splitAt = selected.indexOf(":");
+  const role = selected.slice(0, splitAt);
+  const username = selected.slice(splitAt + 1);
+  try {
+    const saved = await api("/accounts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        role,
+        username,
+        newUsername: String(form.get("newUsername") || ""),
+        password: String(form.get("password") || "")
+      })
+    });
+    state.accounts = saved.accounts || [];
+    showNotice("Login updated.");
+    renderApprovals();
+  } catch (error) {
+    showNotice(explain(error));
+  }
+}
+
 function renderApprovals() {
   if (!main.dataset.approvalBound) {
     main.dataset.approvalBound = "1";
@@ -755,16 +812,19 @@ function renderApprovals() {
         <thead><tr><th>Application</th><th>Status</th><th>Votes</th><th>Mismatches</th><th></th></tr></thead>
         <tbody>${rows.map(approvalRow).join("")}</tbody>
       </table></div>` : `<p class="muted">No mismatch is waiting.</p>`}
+      ${state.role === "superadmin" ? accountEditor() : ""}
     </section>`;
+  const form = document.getElementById("accountForm");
+  if (form) form.addEventListener("submit", saveAccount);
 }
 
 function approvalRow(item) {
   const votes = item.votes || {};
-  const voteText = ["admin1", "admin2", "admin3", "admin4", "admin5"].map((name) => {
+  const voteText = (state.approvers || ["admin1", "admin2", "admin3", "admin4", "admin5"]).map((name) => {
     const vote = votes[name];
     return `${name}: ${vote ? vote.decision : "pending"}`;
   }).join(" · ");
-  const fields = (item.mismatches || []).map(mismatchLine).join("<br>");
+  const fields = shownMismatches(item.mismatches).map(mismatchLine).join("<br>") || "No compared field differs.";
   return `<tr>
     <td>${escapeHtml(item.applicationId)}</td>
     <td>${pill(item.status)}</td>
@@ -820,7 +880,10 @@ async function refresh() {
     state.status = await api("/status");
     state.verifications = (await api("/verifications")).verifications || {};
     state.jobs = (await api("/jobs")).jobs || {};
-    state.approvals = (await api("/approvals")).approvals || [];
+    const approvals = await api("/approvals");
+    state.approvals = approvals.approvals || [];
+    state.approvers = approvals.approvers || state.approvers || [];
+    if (state.role === "superadmin") await loadAccounts();
     state.message = "";
     showNotice("");
   } catch (error) {
