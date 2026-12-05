@@ -138,10 +138,11 @@ class FakeTdr:
 
 
 class FakeChain:
-    def __init__(self, drc=None, mismatch=False):
+    def __init__(self, drc=None, mismatch=False, owner_name="Ashok Rathore"):
         self.writes = []
         self.mismatch = mismatch
         self.drc = drc
+        self.owner_name = owner_name
 
     def get(self, path, params=None):
         params = params or {}
@@ -169,7 +170,7 @@ class FakeChain:
                     "owner_id": params.get("owner_id"),
                     "owner": {
                         "owner_id": params.get("owner_id"),
-                        "name": "Ashok Rathore",
+                        "name": self.owner_name,
                         "samagraID": "321953588",
                         "mobile": "9827075232",
                     },
@@ -369,6 +370,35 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(diffs[0]["tdr_api"], "GET /GetDetailByCertificateNo")
         self.assertEqual(diffs[0]["blockchain_api"], "GET /Agency/GetDRCDetails")
         self.assertNotIn("TRANSFER", job["stages"])
+
+    def test_approved_correction_writes_name_and_drc_even_when_readback_differs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            chain = FakeChain(mismatch=True, owner_name="Old Name")
+            service = SyncService(
+                settings(os.path.join(folder, "state.json")),
+                FakeTdr(),
+                chain,
+                StateStore(os.path.join(folder, "state.json")),
+            )
+            job = service.run_application(
+                "live",
+                "TDR202471184557197",
+                certificate_nos=["DRC/2024/00002/Indore"],
+                scan_certs=False,
+                correction=True,
+            )
+        self.assertEqual(job["status"], "SUCCESS")
+        self.assertEqual(job["stages"]["OWNER_DETAIL"]["status"], "UPDATED")
+        self.assertEqual(job["stages"]["DRC_UPLOAD"]["status"], "UPDATED")
+        self.assertEqual(job["stages"]["TRANSFER"]["status"], "SKIPPED")
+        fields = {(row["stage"], row["field"]) for row in job["remaining_mismatches"]}
+        self.assertIn(("OWNER_DETAIL", "name"), fields)
+        self.assertIn(("DRC", "remaining_value_tdr"), fields)
+        owner_write = next(body for path, body in chain.writes if path.endswith("/InsertOwnerDetail"))
+        drc_write = next(body for path, body in chain.writes if path.endswith("/DRCUpload"))
+        self.assertTrue(owner_write["correction"])
+        self.assertTrue(drc_write["correction"])
+        self.assertEqual(owner_write["ownernm"], "Ashok Rathore")
         paths = [path for path, _body in service.chain.writes]
         self.assertEqual(
             paths,

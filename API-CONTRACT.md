@@ -405,7 +405,7 @@ Open and closed mismatch cases, the five votes, and how many verification callba
 
 ## POST /approvals/decision
 
-Only `admin1` through `admin5` (role `admin`). `decision` is `ACCEPT` or `REJECT`. `REJECT` requires `reason`. The fifth `ACCEPT` writes the correction, then calls `UpdateMisMatchStatus` with `flag: false`.
+Only `admin1` through `admin5` (role `admin`). `decision` is `ACCEPT` or `REJECT`. `REJECT` requires `reason`. The fifth `ACCEPT` writes the owner name and DRC values to the ledger even when the read-back still differs. The case stays `COMMITTED`. `remainingMismatches` lists the values that still differ after the write, for example TDR `100` and blockchain `105`. `UpdateMisMatchStatus` is called with `flag: false` when the read-back matches, and `flag: true` when it still differs. A failed API call stays `COMMIT_FAILED` and `commitError` has the reason.
 
 ```json
 { "applicationId": "TDR202471184557197", "decision": "ACCEPT", "reason": "" }

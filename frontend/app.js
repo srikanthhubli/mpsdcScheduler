@@ -828,13 +828,17 @@ function approvalRow(item) {
   const reason = item.commitError
     ? `<tr><td colspan="5" class="form-error">Commit failed: ${escapeHtml(item.commitError)}</td></tr>`
     : "";
+  const after = shownMismatches(item.remainingMismatches);
+  const written = after.length
+    ? `<tr><td colspan="5">Updated on the blockchain. These values still differ after the write:<br>${after.map(mismatchLine).join("<br>")}</td></tr>`
+    : "";
   return `<tr>
     <td>${escapeHtml(item.applicationId)}</td>
     <td>${pill(item.status)}</td>
     <td>${escapeHtml(voteText)}</td>
     <td>${fields}</td>
     <td>${approvalActions(item)}</td>
-  </tr>${reason}`;
+  </tr>${reason}${written}`;
 }
 
 function mismatchLine(row) {

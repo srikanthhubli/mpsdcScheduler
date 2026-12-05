@@ -1,7 +1,8 @@
 """Phase 2 and phase 3 share one write sequence.
 
 Generating area → verify → owners → verify → DRC upload → verify → transfer.
-A mismatch blocks the next stage. An API failure is not stored as a mismatch.
+A mismatch blocks the next stage. An approved correction still writes every stage
+and reports the values that differ after the write. An API failure is not a mismatch.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ log = logging.getLogger("schedulermp.sync")
 
 STAGES = ("GENERATING_AREA", "OWNER_DETAIL", "DRC_UPLOAD", "TRANSFER")
 _RUN = ContextVar("run_control", default=None)
+_CORRECTION = ContextVar("approval_correction", default=False)
 
 
 def job_key(mode: str, application_id: str) -> str:
@@ -136,15 +138,18 @@ class SyncService:
         force: bool = False,
         scan_certs: bool | None = None,
         control=None,
+        correction: bool = False,
     ) -> dict:
         owner_ids = owner_ids or []
         certificate_nos = certificate_nos or []
         if scan_certs is None:
             scan_certs = self.settings.phase2_scan_certs if mode == "legacy" else self.settings.phase3_scan_certs
         token = _RUN.set(control)
+        flag = _CORRECTION.set(correction)
         try:
             return self._run_application(mode, application_id, owner_ids, certificate_nos, force, scan_certs, control)
         finally:
+            _CORRECTION.reset(flag)
             _RUN.reset(token)
 
     def _run_application(
@@ -216,9 +221,11 @@ class SyncService:
                     self._callback(application_id, stage, outcome)
                 _detail(stage, f"{outcome['status']}: {outcome.get('message') or ''}", log=True)
                 _log_stage(mode, application_id, stage, outcome)
-                if outcome["status"] in {"MATCH", "SKIPPED", "DRY_RUN"}:
+                if outcome["status"] in {"MATCH", "SKIPPED", "DRY_RUN", "UPDATED"}:
                     job["last_successful_stage"] = stage
                     job["last_error"] = ""
+                    if outcome["status"] == "UPDATED":
+                        job.setdefault("remaining_mismatches", []).extend(outcome.get("remaining") or [])
                     self.store.save_job(key, job)
                     continue
                 if outcome["status"] == "MISMATCH":
@@ -331,20 +338,25 @@ class SyncService:
             {"applicationid": body["p_application_id"]},
         )
         if is_missing(status, readback):
-            return _stage("MISMATCH", "generating area missing on blockchain", blockchain_api=api, tdr_api=tdr_api, tx=tx_id(response))
+            outcome = _stage("MISMATCH", "generating area missing on blockchain", blockchain_api=api, tdr_api=tdr_api, tx=tx_id(response))
+            return _keep_writing(outcome, "GENERATING_AREA")
         diffs = _compared(generating_parts(body), chain_application_parts(readback), api, tdr_api)
         if diffs:
-            return _stage("MISMATCH", _mismatch_text("generating area differs", diffs), diffs=diffs, blockchain_api=api, tx=tx_id(response))
+            outcome = _stage("MISMATCH", _mismatch_text("generating area differs", diffs), diffs=diffs, blockchain_api=api, tx=tx_id(response))
+            return _keep_writing(outcome, "GENERATING_AREA")
         return _stage("MATCH", "generating area verified", tx=tx_id(response))
 
     def _stage_owners(self, bundle: Bundle) -> dict:
         if not bundle.owners:
             return _stage("SKIPPED", "no owners on the TDR payload")
         checked = []
+        held = []
         total = len(bundle.owners)
         for index, owner in enumerate(bundle.owners, 1):
             _gate()
             body = owner_body(owner, bundle.application_id, bundle.docs, bundle.multi_owners)
+            if _correction():
+                body["correction"] = True
             if not body.get("owner_id") or not body.get("land_plot_id"):
                 return _stage("FAILED", "owner is missing owner_id or land_plot_id", retryable=False)
             if not _text(body.get("ownernm")):
@@ -365,36 +377,51 @@ class SyncService:
                 {"owner_id": body["owner_id"], "applicationid": body["applicationid"]},
                 "GET /Agency/GetOwnerDetails",
             )
+            owner_id = str(body["owner_id"])
             if is_missing(status, readback):
-                return _stage(
+                outcome = _stage(
                     "MISMATCH",
-                    f"owner {body['owner_id']} missing on blockchain",
+                    f"owner {owner_id} missing on blockchain",
                     blockchain_api=api,
                     tx=tx_id(response),
+                    owner_id=owner_id,
                 )
+                if _hold(held, "OWNER_DETAIL", outcome):
+                    continue
+                return outcome
             tdr_api = "GET /GetApplicationDetailByApplicationID"
             diffs = _compared(owner_parts(body, bundle.application_id), chain_owner_parts(readback), api, tdr_api)
             if diffs:
-                return _stage(
+                outcome = _stage(
                     "MISMATCH",
-                    _mismatch_text(f"owner {body['owner_id']} differs", diffs),
+                    _mismatch_text(f"owner {owner_id} differs", diffs),
                     diffs=diffs,
                     blockchain_api=api,
                     tx=tx_id(response),
+                    owner_id=owner_id,
                 )
-            checked.append(str(body["owner_id"]))
+                if _hold(held, "OWNER_DETAIL", outcome):
+                    checked.append(owner_id)
+                    continue
+                return outcome
+            checked.append(owner_id)
         if self.settings.dry_run:
             return _stage("DRY_RUN", "InsertOwnerDetail not sent", owners=checked)
+        if held:
+            return _updated_stage(held, f"updated {len(checked)} owner(s); {len(held)} still differ", owners=checked)
         return _stage("MATCH", f"verified {len(checked)} owner(s)", owners=checked)
 
     def _stage_drcs(self, bundle: Bundle) -> dict:
         if not bundle.drcs:
             return _stage("SKIPPED", "no DRC rows on the TDR payload")
         checked = []
+        held = []
         total = len(bundle.drcs)
         for index, row in enumerate(bundle.drcs, 1):
             _gate()
             body = drc_body(row, bundle.application_id)
+            if _correction():
+                body["correction"] = True
             if not valid_flg(body["flg"]):
                 return _stage("FAILED", f"flg {body['flg']} is not a blockchain DRC flag", retryable=False)
             if not body["certificate_no"]:
@@ -415,26 +442,41 @@ class SyncService:
                 {"certificateNumber": body["certificate_no"]},
                 "GET /Agency/GetDRCDetails",
             )
+            number = body["certificate_no"]
+            owner_id = str(body.get("owner_id") or "")
             if is_missing(status, readback):
-                return _stage(
+                outcome = _stage(
                     "MISMATCH",
-                    f"{body['certificate_no']} missing on blockchain",
+                    f"{number} missing on blockchain",
                     blockchain_api=api,
                     tx=tx_id(response),
+                    certificate_no=number,
+                    owner_id=owner_id,
                 )
+                if _hold(held, "DRC", outcome):
+                    continue
+                return outcome
             tdr_api = "GET /GetDetailByCertificateNo"
             diffs = _compared(drc_parts(body), drc_parts(unwrap_chain_drc(readback, body["certificate_no"])), api, tdr_api)
             if diffs:
-                return _stage(
+                outcome = _stage(
                     "MISMATCH",
-                    _mismatch_text(f"{body['certificate_no']} differs", diffs),
+                    _mismatch_text(f"{number} differs", diffs),
                     diffs=diffs,
                     blockchain_api=api,
                     tx=tx_id(response),
+                    certificate_no=number,
+                    owner_id=owner_id,
                 )
-            checked.append(body["certificate_no"])
+                if _hold(held, "DRC", outcome):
+                    checked.append(number)
+                    continue
+                return outcome
+            checked.append(number)
         if self.settings.dry_run:
             return _stage("DRY_RUN", _drc_message("DRCUpload not sent", bundle.drcs), certificates=checked)
+        if held:
+            return _updated_stage(held, _drc_message(f"updated {len(checked)} DRC(s); {len(held)} still differ", bundle.drcs), certificates=checked)
         return _stage("MATCH", _drc_message(f"verified {len(checked)} DRC(s)", bundle.drcs), certificates=checked)
 
     def _stage_transfers(self, bundle: Bundle) -> dict:
@@ -527,6 +569,65 @@ def _chain_read(chain, method: str, args: tuple, path: str, params: dict, defaul
         return status, body, default_api
     status, body = chain.get(path, params)
     return status, body, default_api
+
+
+def _correction() -> bool:
+    return bool(_CORRECTION.get())
+
+
+def _keep_writing(outcome: dict, stage: str) -> dict:
+    if not _correction() or outcome.get("status") != "MISMATCH":
+        return outcome
+    return _updated_stage([outcome | {"remaining": _remaining_rows(stage, outcome)}], outcome.get("message") or "updated")
+
+
+def _hold(held: list, stage: str, outcome: dict) -> bool:
+    if not _correction() or outcome.get("status") != "MISMATCH":
+        return False
+    held.append({**outcome, "remaining": _remaining_rows(stage, outcome)})
+    return True
+
+
+def _updated_stage(held: list, message: str, **extra) -> dict:
+    diffs = []
+    remaining = []
+    for item in held:
+        diffs.extend(item.get("diffs") or [])
+        remaining.extend(item.get("remaining") or [])
+    return _stage("UPDATED", message, diffs=diffs, remaining=remaining, **extra)
+
+
+def _remaining_rows(stage: str, outcome: dict) -> list:
+    owner = str(outcome.get("owner_id") or "")
+    certificate = str(outcome.get("certificate_no") or "")
+    diffs = outcome.get("diffs") or []
+    if not diffs:
+        return [
+            {
+                "stage": stage,
+                "field": "record",
+                "ownerId": owner,
+                "certificateNo": certificate,
+                "tdrDatabaseValue": None,
+                "blockchainValue": None,
+                "message": outcome.get("message") or "",
+            }
+        ]
+    rows = []
+    for diff in diffs:
+        if not isinstance(diff, dict):
+            continue
+        rows.append(
+            {
+                "stage": stage,
+                "field": diff.get("field"),
+                "ownerId": owner,
+                "certificateNo": certificate,
+                "tdrDatabaseValue": diff.get("tdr_received", diff.get("tdr")),
+                "blockchainValue": diff.get("blockchain_received", diff.get("blockchain")),
+            }
+        )
+    return rows
 
 
 def _compared(tdr_part: tuple, chain_part: tuple, blockchain_api: str, tdr_api: str) -> list:

@@ -390,7 +390,7 @@ class SchedulerApp:
         case = {**case, "status": "COMMITTING", "updatedAt": utc_now()}
         self.store.save_case(application_id, case)
         try:
-            job = self.sync.run_application("live", application_id, force=True)
+            job = self.sync.run_application("live", application_id, force=True, correction=True)
         except Exception as exc:
             log.exception("approved correction failed for %s", application_id)
             case["status"] = "COMMIT_FAILED"
@@ -404,14 +404,24 @@ class SchedulerApp:
             case["updatedAt"] = utc_now()
             self.store.save_case(application_id, case)
             return
+        remaining = job.get("remaining_mismatches") or []
         case["status"] = "COMMITTED"
         case["commitError"] = ""
+        case["remainingMismatches"] = remaining
+        case["message"] = (
+            f"Updated on the blockchain. {len(remaining)} field(s) still differ after the write."
+            if remaining
+            else "Updated on the blockchain."
+        )
         case["updatedAt"] = utc_now()
         case["history"] = list(case.get("history") or []) + [
             {"at": case["updatedAt"], "action": "COMMITTED", "by": "scheduler", "cycle": case.get("cycle")}
         ]
         self.store.save_case(application_id, case)
-        self._send_callbacks(callback_rows(application_id, case.get("mismatches") or [], True))
+        if remaining:
+            self._send_callbacks(callback_rows(application_id, remaining, False))
+        else:
+            self._send_callbacks(callback_rows(application_id, case.get("mismatches") or [], True))
 
     def run_phase1(self, certificate_no: str = "", limit: int = 0, background: bool = False) -> dict:
         if background:
