@@ -52,7 +52,7 @@ def load_settings() -> Settings:
     return Settings(
         tdr_base_url=os.environ.get(
             "TDR_BASE_URL",
-            "https://gisdemo.mp.gov.in/TDR/TDRService/api/DataSharing",
+            "https://gisuat.mp.gov.in/TDR/TDRService/api/DataSharing",
         ).rstrip("/"),
         tdr_api_key=os.environ.get("TDR_API_KEY", ""),
         tdr_auth_header=os.environ.get("TDR_AUTH_HEADER", "Authorization"),
@@ -67,7 +67,7 @@ def load_settings() -> Settings:
             "TDR_CALLBACK_URL",
             os.environ.get(
                 "TDR_BASE_URL",
-                "https://gisdemo.mp.gov.in/TDR/TDRService/api/DataSharing",
+                "https://gisuat.mp.gov.in/TDR/TDRService/api/DataSharing",
             ).rstrip("/")
             + "/UpdateMisMatchStatus",
         ).rstrip("/"),
