@@ -69,17 +69,18 @@ def verify_certificate(tdr, chain, certificate_no: str) -> dict:
             break
         body = drc_body(row, application_id)
         label = f"DRC owner {body.get('owner_id') or ''}".strip()
+        owner_id = body.get("owner_id")
         if drc_missing or not chain_rows:
-            records.append(_missing_record("DRC", label, certificate_no, tdr_api, api))
+            records.append(_missing_record("DRC", label, certificate_no, tdr_api, api, owner_id=owner_id))
             continue
         counterpart = _match_drc(body, chain_rows)
         if counterpart is None:
-            records.append(_missing_record("DRC", label, certificate_no, tdr_api, api))
+            records.append(_missing_record("DRC", label, certificate_no, tdr_api, api, owner_id=owner_id))
             continue
         expected, tdr_sources = drc_parts(body)
         actual, chain_sources = drc_parts(counterpart)
         diffs = diff_maps(expected, actual, api, tdr_api, tdr_sources, chain_sources)
-        records.append(_compared_record("DRC", label, diffs, tdr_api, api))
+        records.append(_compared_record("DRC", label, diffs, tdr_api, api, owner_id=owner_id))
 
     for owner in lists_from_payload(tdr_body, ("owner_details", "owners", "owner")):
         owner_id = _text(owner.get("owner_id"))
@@ -89,15 +90,15 @@ def verify_certificate(tdr, chain, certificate_no: str) -> dict:
         try:
             owner_status, owner_body, owner_api = _chain_owner(chain, owner_id, application_id)
         except ApiError as exc:
-            records.append(_record("Owner", label, "API_FAILURE", exc.message, blockchain_api="GET /Agency/GetOwnerDetails"))
+            records.append(_record("Owner", label, "API_FAILURE", exc.message, blockchain_api="GET /Agency/GetOwnerDetails", owner_id=owner_id))
             continue
         if is_missing(owner_status, owner_body):
-            records.append(_missing_record("Owner", label, owner_id, tdr_api, owner_api))
+            records.append(_missing_record("Owner", label, owner_id, tdr_api, owner_api, owner_id=owner_id))
             continue
         expected, tdr_sources = owner_parts(owner, application_id)
         actual, chain_sources = chain_owner_parts(owner_body)
         diffs = diff_maps(expected, actual, owner_api, tdr_api, tdr_sources, chain_sources)
-        records.append(_compared_record("Owner", label, diffs, tdr_api, owner_api))
+        records.append(_compared_record("Owner", label, diffs, tdr_api, owner_api, owner_id=owner_id))
 
     project_rows = lists_from_payload(tdr_body, ("project_details", "generatingarea", "generating_area"))
     if project_rows and application_id:
@@ -234,7 +235,39 @@ def _record(kind: str, label: str, status: str, message: str, diffs: list | None
     return record
 
 
-def _missing_record(kind: str, label: str, received: str, tdr_api: str, blockchain_api: str) -> dict:
+PHASE1_STAGES = {
+    "DRC": "DRC_UPLOAD",
+    "Owner": "OWNER_DETAIL",
+    "Generating area": "GENERATING_AREA",
+}
+
+
+def phase1_callback_rows(results: list) -> list[dict]:
+    """One UpdateMisMatchStatus body for each mismatched stage found by phase 1."""
+    from schedulermp.callback import mismatch_body
+
+    rows = []
+    seen = set()
+    for result in results or []:
+        if result.get("status") != "MISMATCH":
+            continue
+        application_id = result.get("application_id") or ""
+        if not application_id:
+            continue
+        for item in result.get("records") or []:
+            if item.get("status") != "MISMATCH":
+                continue
+            stage = PHASE1_STAGES.get(item.get("kind") or "", "DRC_UPLOAD")
+            owner = item.get("owner_id")
+            key = (application_id, stage, "" if owner is None else str(owner))
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(mismatch_body(application_id, stage, owner, True))
+    return rows
+
+
+def _missing_record(kind: str, label: str, received: str, tdr_api: str, blockchain_api: str, owner_id=None) -> dict:
     return _record(
         kind,
         label,
@@ -254,10 +287,11 @@ def _missing_record(kind: str, label: str, received: str, tdr_api: str, blockcha
         }],
         tdr_api=tdr_api,
         blockchain_api=blockchain_api,
+        owner_id=owner_id,
     )
 
 
-def _compared_record(kind: str, label: str, diffs: list, tdr_api: str, blockchain_api: str) -> dict:
+def _compared_record(kind: str, label: str, diffs: list, tdr_api: str, blockchain_api: str, owner_id=None) -> dict:
     for item in diffs:
         item["record"] = label
     if diffs:
@@ -266,7 +300,7 @@ def _compared_record(kind: str, label: str, diffs: list, tdr_api: str, blockchai
     else:
         message = "matches"
         status = "MATCH"
-    return _record(kind, label, status, message, diffs, tdr_api=tdr_api, blockchain_api=blockchain_api)
+    return _record(kind, label, status, message, diffs, tdr_api=tdr_api, blockchain_api=blockchain_api, owner_id=owner_id)
 
 
 def _bundle_result(records: list, application_id: str, flg: str, action: str, on_chain: bool) -> dict:

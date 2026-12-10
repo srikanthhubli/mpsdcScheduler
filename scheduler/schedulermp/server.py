@@ -290,8 +290,14 @@ class SchedulerApp:
             )
         control.complete(message)
         log.info(message)
+        self._phase1_callbacks(result)
         result["run"] = control.snapshot()
         return result
+
+    def _phase1_callbacks(self, result: dict) -> None:
+        from schedulermp.phase1 import phase1_callback_rows
+
+        self._send_callbacks(phase1_callback_rows(result.get("results") or []))
 
     def verify(self, application_id: str) -> dict:
         from schedulermp.verify import verify_application
@@ -805,6 +811,8 @@ def make_handler(app: SchedulerApp):
                 if parsed.path == "/accounts":
                     from schedulermp.approval import public_accounts, update_login
 
+import utils.transport
+import utils.session
                     account = self._session()
                     if account.get("role") != "superadmin":
                         raise PermissionError("Only the Super Admin can change a user id or password")
