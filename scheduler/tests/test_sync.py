@@ -7,7 +7,7 @@ from schedulermp.compare import chain_owner_canonical, diff_maps, drc_canonical,
 from schedulermp.config import Settings
 from schedulermp.http_client import ApiError, is_duplicate
 from schedulermp.mapping import chain_action, drc_body, generating_body, owner_body, valid_flg
-from schedulermp.phase1 import verify_certificate, verifications_csv
+from schedulermp.phase1 import phase1_callback_rows, verify_certificate, verifications_csv
 from schedulermp.pipeline import SyncService
 from schedulermp.store import StateStore
 
@@ -325,6 +325,12 @@ class PhaseTests(unittest.TestCase):
         self.assertEqual(record["diffs"][0]["blockchain_api"], "GET /Agency/GetDRCDetails")
         kinds = [item["kind"] for item in record["records"]]
         self.assertEqual(kinds, ["DRC", "Owner", "Generating area"])
+        callbacks = phase1_callback_rows([record])
+        stages = {row["misMatchStage"] for row in callbacks}
+        self.assertIn("DRC_UPLOAD", stages)
+        self.assertTrue(all(row["flag"] is True for row in callbacks))
+        self.assertEqual(callbacks[0]["application_id"], "TDR202471184557197")
+        self.assertEqual(phase1_callback_rows([{"status": "MATCH", "application_id": "TDR1", "records": []}]), [])
 
     def test_phase1_match(self):
         expected = drc_body(TDR_DRC["data"][0]["certificate_details"][0])
