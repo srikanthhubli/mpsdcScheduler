@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import urllib.error
 import urllib.request
 
 log = logging.getLogger("schedulermp.callback")
@@ -64,21 +65,28 @@ def post_mismatch(settings, body: dict) -> None:
         method="POST",
     )
     timeout = getattr(settings, "http_timeout_sec", 30)
-    with urllib.request.urlopen(request, timeout=timeout):
-        log.info(
-            "callback %s %s flag=%s",
-            body.get("application_id"),
-            body.get("misMatchStage"),
-            body.get("flag"),
-        )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            log.info(
+                "callback %s %s owner=%s flag=%s %s",
+                body.get("application_id"),
+                body.get("misMatchStage"),
+                body.get("owner_id"),
+                body.get("flag"),
+                response.status,
+            )
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:500]
+        raise RuntimeError(f"TDR callback HTTP {exc.code}: {detail or exc.reason}") from exc
 
 
 def _owner(owner_id):
+    """TDR rejects a missing owner id. Generating area has no owner, so send 0."""
     if owner_id is None:
-        return None
+        return 0
     text = str(owner_id).strip()
-    if not text:
-        return None
+    if not text or text.lower() == "none":
+        return 0
     if text.isdigit():
         return int(text)
     return text

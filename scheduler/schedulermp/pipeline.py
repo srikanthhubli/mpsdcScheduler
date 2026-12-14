@@ -327,6 +327,8 @@ class SyncService:
             return _stage("FAILED", "A land record is missing land_id", retryable=False)
         if self.settings.dry_run:
             return _stage("DRY_RUN", "InsertGeneratingArea not sent", payload_keys=list(body.keys()))
+        if _correction():
+            body["correction"] = True
         try:
             response = self.chain.post("/Agency/InsertGeneratingArea", body)
         except ApiError as exc:

@@ -811,8 +811,6 @@ def make_handler(app: SchedulerApp):
                 if parsed.path == "/accounts":
                     from schedulermp.approval import public_accounts, update_login
 
-import utils.transport
-import utils.session
                     account = self._session()
                     if account.get("role") != "superadmin":
                         raise PermissionError("Only the Super Admin can change a user id or password")
