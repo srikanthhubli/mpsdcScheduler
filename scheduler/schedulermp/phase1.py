@@ -7,13 +7,16 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from schedulermp.compare import (
+    align_transferee,
     chain_application_parts,
     chain_owner_parts,
+    current_drc_rows,
     describe_diffs,
     diff_maps,
     drc_parts,
     generating_parts,
     owner_parts,
+    select_tdr_drc,
     unwrap_chain_drc,
 )
 from schedulermp.http_client import ApiError, is_missing
@@ -64,23 +67,24 @@ def verify_certificate(tdr, chain, certificate_no: str) -> dict:
         drc_failed = False
         drc_missing = is_missing(status, chain_body)
         chain_rows = [] if drc_missing else _chain_drc_rows(chain_body, certificate_no)
-    for row in matched:
-        if drc_failed:
-            break
-        body = drc_body(row, application_id)
-        label = f"DRC owner {body.get('owner_id') or ''}".strip()
-        owner_id = body.get("owner_id")
-        if drc_missing or not chain_rows:
-            records.append(_missing_record("DRC", label, certificate_no, tdr_api, api, owner_id=owner_id))
-            continue
-        counterpart = _match_drc(body, chain_rows)
-        if counterpart is None:
-            records.append(_missing_record("DRC", label, certificate_no, tdr_api, api, owner_id=owner_id))
-            continue
-        expected, tdr_sources = drc_parts(body)
-        actual, chain_sources = drc_parts(counterpart)
-        diffs = diff_maps(expected, actual, api, tdr_api, tdr_sources, chain_sources)
-        records.append(_compared_record("DRC", label, diffs, tdr_api, api, owner_id=owner_id))
+    if drc_failed:
+        pass
+    elif drc_missing or not chain_rows:
+        for row in current_drc_rows(matched):
+            body = drc_body(row, application_id)
+            label = f"DRC owner {body.get('owner_id') or ''}".strip()
+            records.append(_missing_record("DRC", label, certificate_no, tdr_api, api, owner_id=body.get("owner_id")))
+    else:
+        chain_row = chain_rows[0]
+        chosen = select_tdr_drc(matched, chain_row)
+        if chosen is not None:
+            body = drc_body(align_transferee(chosen, chain_row), application_id)
+            label = f"DRC owner {body.get('owner_id') or ''}".strip()
+            owner_id = body.get("owner_id")
+            expected, tdr_sources = drc_parts(body)
+            actual, chain_sources = drc_parts(chain_row)
+            diffs = diff_maps(expected, actual, api, tdr_api, tdr_sources, chain_sources)
+            records.append(_compared_record("DRC", label, diffs, tdr_api, api, owner_id=owner_id))
 
     for owner in lists_from_payload(tdr_body, ("owner_details", "owners", "owner")):
         owner_id = _text(owner.get("owner_id"))

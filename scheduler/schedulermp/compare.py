@@ -79,6 +79,87 @@ def drc_canonical(row: dict) -> dict:
     return values
 
 
+_DRC_STAGE = {"FIRST_OWNER": 1, "TRANSFEREE_OWNER": 2, "TRANSFER_OWNER": 3, "UTILIZATION_OWNER": 4}
+
+
+def drc_certificate(row: dict) -> str:
+    return _text(row.get("certificate_no") or row.get("drc_certificate_no") or row.get("certificateNumber") or row.get("drcID"))
+
+
+def drc_owner(row: dict) -> str:
+    return _text(row.get("owner_id") or row.get("ownerID") or row.get("currentOwnerID"))
+
+
+def drc_flg(row: dict) -> str:
+    return _text(row.get("flg") or row.get("drcStage")).upper()
+
+
+def current_drc_rows(rows: list[dict]) -> list[dict]:
+    """One row per certificate and owner. A later flag replaces the earlier one."""
+    chosen: dict[tuple[str, str], dict] = {}
+    order: list[tuple[str, str]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        key = (drc_certificate(row), drc_owner(row))
+        if not key[0]:
+            order.append((id(row), ""))
+            chosen[(id(row), "")] = row
+            continue
+        if key not in chosen:
+            order.append(key)
+            chosen[key] = row
+            continue
+        if _DRC_STAGE.get(drc_flg(row), 0) >= _DRC_STAGE.get(drc_flg(chosen[key]), 0):
+            chosen[key] = row
+    return [chosen[key] for key in order]
+
+
+def select_tdr_drc(rows: list[dict], chain_row: dict) -> dict | None:
+    """Match the blockchain DRC to the TDR row with the same owner, certificate, and flag."""
+    if not isinstance(chain_row, dict):
+        return None
+    cert = drc_certificate(chain_row)
+    owner = drc_owner(chain_row)
+    flag = drc_flg(chain_row)
+    pool = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        if cert and drc_certificate(row) != cert:
+            continue
+        row_owner = drc_owner(row)
+        if owner and row_owner and row_owner != owner:
+            continue
+        pool.append(row)
+    exact = [row for row in pool if drc_flg(row) == flag]
+    if exact:
+        return exact[-1]
+    # A transfer stores TRANSFEREE_OWNER on the chain. TDR lists that certificate as FIRST_OWNER.
+    if flag == "TRANSFEREE_OWNER":
+        first = [row for row in pool if drc_flg(row) == "FIRST_OWNER"]
+        if first:
+            return first[-1]
+    return None
+
+
+def align_transferee(tdr_row: dict, chain_row: dict) -> dict:
+    """FIRST_OWNER on TDR and TRANSFEREE_OWNER on the chain are the same transferred certificate."""
+    if drc_flg(tdr_row) != "FIRST_OWNER" or drc_flg(chain_row) != "TRANSFEREE_OWNER":
+        return tdr_row
+    aligned = dict(tdr_row)
+    aligned["flg"] = "TRANSFEREE_OWNER"
+    owner_from = chain_row.get("owner_from")
+    if owner_from not in (None, ""):
+        aligned["owner_from"] = owner_from
+    samagra = chain_row.get("owner_samagra")
+    if samagra in (None, ""):
+        samagra = chain_row.get("samagraID")
+    if samagra not in (None, ""):
+        aligned["owner_samagra"] = samagra
+    return aligned
+
+
 def unwrap_chain_drc(body: dict, certificate_no: str) -> dict:
     data = body.get("data") if isinstance(body, dict) else None
     if isinstance(data, list):

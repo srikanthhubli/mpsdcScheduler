@@ -8,7 +8,16 @@ from __future__ import annotations
 
 import logging
 
-from schedulermp.compare import chain_application_canonical, chain_owner_canonical, drc_canonical, generating_canonical, owner_canonical
+from schedulermp.compare import (
+    align_transferee,
+    chain_application_canonical,
+    chain_owner_canonical,
+    drc_canonical,
+    drc_owner,
+    generating_canonical,
+    owner_canonical,
+    select_tdr_drc,
+)
 from schedulermp.http_client import is_missing
 from schedulermp.pipeline import SyncService, _chain_read
 
@@ -69,9 +78,13 @@ def verify_application(service: SyncService, application_id: str) -> dict:
                 owner_id,
             )
         )
-    for index, drc in enumerate(bundle.drcs, 1):
+    by_certificate: dict[str, list] = {}
+    for drc in bundle.drcs:
         number = _certificate(drc)
-        log.info("verify %s DRC %s of %s (%s)", application_id, index, len(bundle.drcs), number)
+        if number:
+            by_certificate.setdefault(number, []).append(drc)
+    for index, (number, tdr_rows) in enumerate(by_certificate.items(), 1):
+        log.info("verify %s DRC %s of %s (%s)", application_id, index, len(by_certificate), number)
         status, body, _api = _chain_read(
             service.chain,
             "get_drc",
@@ -83,19 +96,15 @@ def verify_application(service: SyncService, application_id: str) -> dict:
         if is_missing(status, body):
             log.info("verify %s certificate %s has not been sent to the blockchain", application_id, number)
             continue
-        rows = _drc_rows(body)
-        wanted = _owner(drc)
-        match = next((row for row in rows if _owner(row) == wanted), None)
-        if match is None and len(rows) == 1:
-            match = rows[0]
-        if match is None:
-            chain_owner = next((_owner(row) for row in rows if _owner(row)), "")
-            if chain_owner and chain_owner != wanted:
-                mismatches.append(_row("DRC", "owner_id", chain_owner, wanted, wanted, number))
-            else:
-                log.info("verify %s certificate %s has no matching owner on the blockchain yet", application_id, number)
+        chain_rows = _drc_rows(body)
+        chain_row = chain_rows[0] if chain_rows else {}
+        chosen = select_tdr_drc(tdr_rows, chain_row)
+        if chosen is None:
+            log.info("verify %s certificate %s has no TDR row for blockchain flag %s", application_id, number, chain_row.get("flg"))
             continue
-        mismatches.extend(_fields("DRC", drc_canonical(drc), drc_canonical(match), wanted, number))
+        wanted = drc_owner(chosen) or _owner(chain_row)
+        aligned = align_transferee(chosen, chain_row)
+        mismatches.extend(_fields("DRC", drc_canonical(aligned), drc_canonical(chain_row), wanted, number))
     if mismatches:
         log.info("verify %s MISMATCH %s field(s)", application_id, len(mismatches))
         return _done(True, application_id, "MISMATCH", "Blockchain data mismatch detected.", mismatches)

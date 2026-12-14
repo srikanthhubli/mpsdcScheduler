@@ -15,11 +15,14 @@ from contextvars import ContextVar
 from schedulermp.bundle import Bundle
 from schedulermp.chain import tx_id
 from schedulermp.compare import (
+    align_transferee,
     chain_application_parts,
     chain_owner_parts,
+    current_drc_rows,
     describe_diffs,
-    diff_maps,
+    drc_flg,
     drc_parts,
+    diff_maps,
     generating_parts,
     owner_parts,
     unwrap_chain_drc,
@@ -430,8 +433,9 @@ class SyncService:
             return _stage("SKIPPED", "no DRC rows on the TDR payload")
         checked = []
         held = []
-        total = len(bundle.drcs)
-        for index, row in enumerate(bundle.drcs, 1):
+        rows = current_drc_rows(bundle.drcs)
+        total = len(rows)
+        for index, row in enumerate(rows, 1):
             _gate()
             body = drc_body(row, bundle.application_id)
             if _correction():
@@ -452,6 +456,15 @@ class SyncService:
             if self.settings.dry_run:
                 checked.append(body["certificate_no"])
                 continue
+            if body["flg"] == "FIRST_OWNER":
+                kept = _keep_transferee(self.chain, row, body, bundle.application_id)
+                if kept is not None:
+                    if kept.get("status") == "MATCH":
+                        checked.append(body["certificate_no"])
+                        continue
+                    if _hold(held, "DRC", kept):
+                        continue
+                    return kept
             try:
                 response = self.chain.post("/Department/DRCUpload", body)
             except ApiError as exc:
@@ -650,6 +663,42 @@ def _remaining_rows(stage: str, outcome: dict) -> list:
             }
         )
     return rows
+
+
+def _keep_transferee(chain, row: dict, body: dict, application_id: str) -> dict | None:
+    """A transferred certificate stays TRANSFEREE_OWNER. TDR lists that same certificate as FIRST_OWNER."""
+    status, readback, api = _chain_read(
+        chain,
+        "get_drc",
+        (body["certificate_no"],),
+        "/Agency/GetDRCDetails",
+        {"certificateNumber": body["certificate_no"]},
+        "GET /Agency/GetDRCDetails",
+    )
+    if is_missing(status, readback):
+        return None
+    chain_row = unwrap_chain_drc(readback, body["certificate_no"])
+    if drc_flg(chain_row) != "TRANSFEREE_OWNER":
+        return None
+    chain_owner = str(chain_row.get("owner_id") or chain_row.get("currentOwnerID") or "")
+    if chain_owner and chain_owner != str(body.get("owner_id") or ""):
+        return None
+    aligned = drc_body(align_transferee(row, chain_row), application_id)
+    diffs = _compared(drc_parts(aligned), drc_parts(chain_row), api, "GET /GetDetailByCertificateNo")
+    number = body["certificate_no"]
+    owner_id = str(body.get("owner_id") or "")
+    if not diffs:
+        log.info("DRC %s left as TRANSFEREE_OWNER; the TDR FIRST_OWNER row is the same transfer", number)
+        return _stage("MATCH", "transferee certificate already matches", certificate_no=number, owner_id=owner_id)
+    log.info("DRC %s not overwritten; the blockchain flag is TRANSFEREE_OWNER", number)
+    return _stage(
+        "MISMATCH",
+        _mismatch_text(f"{number} differs", diffs),
+        diffs=diffs,
+        blockchain_api=api,
+        certificate_no=number,
+        owner_id=owner_id,
+    )
 
 
 def _compared(tdr_part: tuple, chain_part: tuple, blockchain_api: str, tdr_api: str) -> list:

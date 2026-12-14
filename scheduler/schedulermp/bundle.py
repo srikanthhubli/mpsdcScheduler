@@ -90,7 +90,13 @@ class Bundle:
         self.docs = _dedupe(self.docs, lambda row: _text(row.get("owner_id")) + "|" + _text(row.get("doc_type")) + "|" + _text(row.get("doc_path")))
         self.drcs = _dedupe(
             self.drcs,
-            lambda row: _text(row.get("certificate_no") or row.get("drc_certificate_no") or row.get("certificateNumber")),
+            lambda row: "|".join(
+                (
+                    _text(row.get("certificate_no") or row.get("drc_certificate_no") or row.get("certificateNumber")),
+                    _text(row.get("owner_id")),
+                    _text(row.get("flg")).upper(),
+                )
+            ),
         )
         self.transfers = _dedupe(self.transfers, lambda row: _text(row.get("transfer_id") or row.get("transferID") or id(row)))
 
