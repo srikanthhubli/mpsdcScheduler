@@ -67,18 +67,7 @@ class ChainClient:
             raise
 
     def post(self, path: str, body: dict) -> dict:
-        payload = {
-            **body,
-            "changeMeta": {
-                "changedBy": self.settings.changed_by,
-                "changedByName": "TDR Scheduler",
-                "changedByRole": "INTEGRATION",
-                "deviceType": "server",
-                "deviceName": "schedulerMP",
-                "appVersion": "1.0.0",
-                "remarks": "TDR phase sync",
-            },
-        }
+        payload = {**body, "changeMeta": self._change_meta()}
         if self.dry_run:
             return {"dry_run": True, "path": path, "transactionId": "dry-run"}
         try:
@@ -90,6 +79,89 @@ class ChainClient:
                 log.info("blockchain %s already stored: %s", path, error_text(exc.body))
                 return {**stored, "duplicate": True, "error": error_text(exc.body)}
             raise
+
+    def put(self, path: str, body: dict) -> dict:
+        payload = {**body, "changeMeta": self._change_meta()}
+        _status, response = self.http.request("PUT", path, self._target(), payload, retries=1)
+        return response if isinstance(response, dict) else {"data": response}
+
+    def apply_correction(
+        self,
+        application_id: str,
+        project_name: str = "",
+        agency_name: str = "",
+        owner_id: str = "",
+        owner_name: str = "",
+    ) -> dict:
+        """Write TDR values onto an application the legacy insert refused to overwrite."""
+        patch: dict = {"applicationID": application_id}
+        if project_name:
+            patch["project"] = {"projectName": project_name}
+            patch["projectName"] = project_name
+            patch["project_name"] = project_name
+        if agency_name:
+            patch["agency"] = {"agencyName": agency_name}
+            patch["agencyName"] = agency_name
+        if owner_id and owner_name:
+            status, current = self.get(f"/tdr/applications/{urllib.parse.quote(application_id, safe='')}")
+            app = _application_record(current)
+            if not app:
+                raise ApiError(status or 0, "application was not returned for the owner correction", current, False)
+            _rename_owner(app, str(owner_id), owner_name)
+            for key in ("owners", "landRecords", "plotRecords", "generatingAreaRequest", "form1"):
+                if key in app:
+                    patch[key] = app[key]
+        log.info(
+            "blockchain correction %s project=%s owner=%s name=%s",
+            application_id,
+            project_name or "-",
+            owner_id or "-",
+            owner_name or "-",
+        )
+        return self.put("/tdr/applications", {"application": patch})
+
+    def _change_meta(self) -> dict:
+        return {
+            "changedBy": self.settings.changed_by,
+            "changedByName": "TDR Scheduler",
+            "changedByRole": "INTEGRATION",
+            "deviceType": "server",
+            "deviceName": "schedulerMP",
+            "appVersion": "1.0.0",
+            "remarks": "TDR phase sync",
+        }
+
+
+def _application_record(body: dict) -> dict:
+    if not isinstance(body, dict):
+        return {}
+    data = body.get("data")
+    if isinstance(data, dict):
+        nested = data.get("application")
+        if isinstance(nested, dict):
+            return nested
+        if data.get("applicationID") or data.get("owners") or data.get("project"):
+            return data
+    nested = body.get("application")
+    if isinstance(nested, dict):
+        return nested
+    if body.get("applicationID") or body.get("owners") or body.get("project"):
+        return body
+    return {}
+
+
+def _rename_owner(node, owner_id: str, owner_name: str) -> None:
+    if isinstance(node, dict):
+        ident = str(node.get("owner_id") or node.get("ownerID") or "").strip()
+        if ident == owner_id:
+            node["name"] = owner_name
+            node["owner_name"] = owner_name
+            node["ownernm"] = owner_name
+        for value in node.values():
+            _rename_owner(value, owner_id, owner_name)
+    elif isinstance(node, list):
+        for item in node:
+            _rename_owner(item, owner_id, owner_name)
 
 
 def tx_id(response: dict | None) -> str:

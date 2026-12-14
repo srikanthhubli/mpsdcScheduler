@@ -331,6 +331,12 @@ class SyncService:
             body["correction"] = True
         try:
             response = self.chain.post("/Agency/InsertGeneratingArea", body)
+            if _correction() and isinstance(response, dict) and response.get("duplicate"):
+                response = self.chain.apply_correction(
+                    body["p_application_id"],
+                    project_name=_text(body.get("p_project_name")),
+                    agency_name=_text(body.get("p_implementation_agency")),
+                )
         except ApiError as exc:
             return _stage("API_FAILURE", exc.message, retryable=exc.retryable)
         api = "GET /Agency/GetApplicationDetails"
@@ -369,6 +375,12 @@ class SyncService:
                 continue
             try:
                 response = self.chain.post("/Agency/InsertOwnerDetail", body)
+                if _correction() and isinstance(response, dict) and response.get("duplicate"):
+                    response = self.chain.apply_correction(
+                        body["applicationid"],
+                        owner_id=str(body["owner_id"]),
+                        owner_name=_text(body.get("ownernm")),
+                    )
             except ApiError as exc:
                 return _stage("API_FAILURE", f"owner {body['owner_id']}: {exc.message}", retryable=exc.retryable)
             status, readback, api = _chain_read(

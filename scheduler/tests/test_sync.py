@@ -138,11 +138,17 @@ class FakeTdr:
 
 
 class FakeChain:
-    def __init__(self, drc=None, mismatch=False, owner_name="Ashok Rathore"):
+    def __init__(self, drc=None, mismatch=False, owner_name="Ashok Rathore", duplicate=False):
         self.writes = []
         self.mismatch = mismatch
         self.drc = drc
         self.owner_name = owner_name
+        self.project_name = "Mhow Naka to Tori Corner"
+        self.duplicate = duplicate
+        self.ledger = {
+            "applicationID": "TDR202471184557197",
+            "owners": [{"owner_id": "101", "ownerID": "101", "name": owner_name, "owner_name": owner_name}],
+        }
 
     def get(self, path, params=None):
         params = params or {}
@@ -158,7 +164,7 @@ class FakeChain:
                 "success": True,
                 "data": {
                     "applicationid": params.get("applicationid"),
-                    "project_name": "Mhow Naka to Tori Corner",
+                    "project_name": self.project_name,
                     "agency_name": "Indore Municipal Corporation",
                 },
             }
@@ -176,13 +182,29 @@ class FakeChain:
                     },
                 },
             }
+        if "/tdr/applications/" in path:
+            return 200, {"data": self.ledger}
         return 404, {"error": "not found"}
 
     def post(self, path, body):
         self.writes.append((path, body))
         if path.endswith("/Department/DRCUpload"):
             self.drc = body
+        if self.duplicate and path.endswith(("/InsertGeneratingArea", "/InsertOwnerDetail")):
+            return {"duplicate": True, "error": "already exists"}
         return {"transactionId": "tx-" + path.rsplit("/", 1)[-1]}
+
+    def apply_correction(self, application_id, project_name="", agency_name="", owner_id="", owner_name=""):
+        if project_name:
+            self.project_name = project_name
+        if owner_id and owner_name:
+            self.owner_name = owner_name
+            for row in self.ledger["owners"]:
+                if str(row.get("owner_id")) == str(owner_id):
+                    row["name"] = owner_name
+                    row["owner_name"] = owner_name
+        self.writes.append(("/tdr/applications", {"applicationID": application_id, "project_name": project_name, "owner_name": owner_name}))
+        return {"corrected": True}
 
 
 def settings(path: str, dry_run: bool = False) -> Settings:
@@ -405,7 +427,7 @@ class PhaseTests(unittest.TestCase):
         self.assertTrue(owner_write["correction"])
         self.assertTrue(drc_write["correction"])
         self.assertEqual(owner_write["ownernm"], "Ashok Rathore")
-        paths = [path for path, _body in service.chain.writes]
+        paths = [path for path, _body in chain.writes]
         self.assertEqual(
             paths,
             [
@@ -414,6 +436,30 @@ class PhaseTests(unittest.TestCase):
                 "/Department/DRCUpload",
             ],
         )
+
+    def test_approved_correction_overwrites_an_existing_project_and_owner(self):
+        with tempfile.TemporaryDirectory() as folder:
+            chain = FakeChain(duplicate=True, owner_name="Rahul Singh")
+            chain.project_name = "KULDEEP DHAKAD"
+            service = SyncService(
+                settings(os.path.join(folder, "state.json")),
+                FakeTdr(),
+                chain,
+                StateStore(os.path.join(folder, "state.json")),
+            )
+            job = service.run_application(
+                "live",
+                "TDR202471184557197",
+                certificate_nos=["DRC/2024/00002/Indore"],
+                scan_certs=False,
+                correction=True,
+            )
+        self.assertEqual(job["status"], "SUCCESS")
+        self.assertEqual(job["stages"]["GENERATING_AREA"]["status"], "MATCH")
+        self.assertEqual(job["stages"]["OWNER_DETAIL"]["status"], "MATCH")
+        self.assertEqual(chain.project_name, "Mhow Naka to Tori Corner")
+        self.assertEqual(chain.owner_name, "Ashok Rathore")
+        self.assertTrue(any(path == "/tdr/applications" for path, _body in chain.writes))
 
     def test_pipeline_match_skips_empty_transfer(self):
         with tempfile.TemporaryDirectory() as folder:
