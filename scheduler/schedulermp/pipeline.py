@@ -429,6 +429,14 @@ class SyncService:
             if not body["certificate_no"]:
                 return _stage("FAILED", "DRC row has no certificate number", retryable=False)
             _detail("DRC_UPLOAD", f"DRC {index} of {total} ({body['certificate_no']}) {chain_action(body['flg'])}")
+            log.info(
+                "DRC upload %s of %s certificate %s flg %s bytes %s",
+                index,
+                total,
+                body["certificate_no"],
+                body["flg"],
+                len(json.dumps(body)),
+            )
             if self.settings.dry_run:
                 checked.append(body["certificate_no"])
                 continue

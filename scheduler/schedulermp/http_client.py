@@ -199,3 +199,12 @@ class HttpClient:
                     continue
                 log.warning("%s %s %s connection failed: %s", self.name, method, target, exc.reason)
                 raise ApiError(0, f"{self.name} connection failed: {exc.reason}", None, True) from exc
+            except (TimeoutError, ConnectionError, OSError) as exc:
+                # A reset while reading the status line is not an HTTPError or URLError.
+                if attempt < retries:
+                    attempt += 1
+                    log.info("%s %s %s connection failed, retry %s: %s", self.name, method, target, attempt, exc)
+                    time.sleep(min(2 ** attempt, 8))
+                    continue
+                log.warning("%s %s %s connection failed: %s", self.name, method, target, exc)
+                raise ApiError(0, f"{self.name} connection failed: {exc}", None, True) from exc
