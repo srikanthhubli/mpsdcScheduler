@@ -71,7 +71,7 @@ class ChainClient:
         if self.dry_run:
             return {"dry_run": True, "path": path, "transactionId": "dry-run"}
         try:
-            _status, response = self.http.request("POST", path, self._target(), payload, retries=1)
+            _status, response = self.http.request("POST", path, self._target(), payload, retries=3)
             return response if isinstance(response, dict) else {"data": response}
         except ApiError as exc:
             if is_duplicate(exc.status, exc.body):
@@ -82,7 +82,7 @@ class ChainClient:
 
     def put(self, path: str, body: dict) -> dict:
         payload = {**body, "changeMeta": self._change_meta()}
-        _status, response = self.http.request("PUT", path, self._target(), payload, retries=1)
+        _status, response = self.http.request("PUT", path, self._target(), payload, retries=3)
         return response if isinstance(response, dict) else {"data": response}
 
     def apply_correction(

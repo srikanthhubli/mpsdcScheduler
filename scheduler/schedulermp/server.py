@@ -5,6 +5,7 @@ import logging
 import mimetypes
 import secrets
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -30,6 +31,25 @@ from schedulermp.pipeline import SyncService
 from schedulermp.runs import RunBoard, RunBusy
 
 log = logging.getLogger("schedulermp.server")
+
+
+def _retryable_job(job: dict) -> bool:
+    for stage in (job.get("stages") or {}).values():
+        if isinstance(stage, dict) and stage.get("status") == "API_FAILURE" and stage.get("retryable"):
+            return True
+    return False
+
+
+def _commit_error(job: dict) -> str:
+    written = []
+    for name in ("GENERATING_AREA", "OWNER_DETAIL", "DRC_UPLOAD", "TRANSFER"):
+        stage = (job.get("stages") or {}).get(name) or {}
+        if stage.get("status") in {"MATCH", "UPDATED"}:
+            written.append(name)
+    error = job.get("last_error") or job.get("status") or "commit failed"
+    if written:
+        return f"{', '.join(written)} were written. {error}"
+    return error
 
 
 class SchedulerApp:
@@ -395,8 +415,19 @@ class SchedulerApp:
             return
         case = {**case, "status": "COMMITTING", "updatedAt": utc_now()}
         self.store.save_case(application_id, case)
+        job = None
         try:
-            job = self.sync.run_application("live", application_id, force=True, correction=True)
+            for attempt in range(1, 4):
+                job = self.sync.run_application("live", application_id, force=True, correction=True)
+                if job.get("status") == "SUCCESS" or not _retryable_job(job) or attempt == 3:
+                    break
+                log.warning(
+                    "approved correction %s attempt %s did not finish (%s), retrying",
+                    application_id,
+                    attempt,
+                    job.get("last_error"),
+                )
+                time.sleep(5 * attempt)
         except Exception as exc:
             log.exception("approved correction failed for %s", application_id)
             case["status"] = "COMMIT_FAILED"
@@ -406,7 +437,7 @@ class SchedulerApp:
             return
         if job.get("status") != "SUCCESS":
             case["status"] = "COMMIT_FAILED"
-            case["commitError"] = job.get("last_error") or job.get("status") or "commit failed"
+            case["commitError"] = _commit_error(job)
             case["updatedAt"] = utc_now()
             self.store.save_case(application_id, case)
             return
