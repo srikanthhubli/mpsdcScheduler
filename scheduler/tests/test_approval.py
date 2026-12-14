@@ -19,6 +19,9 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(case["status"], "PENDING")
         self.assertEqual(rows[0]["flag"], True)
         self.assertEqual(rows[0]["owner_id"], 376)
+        generating = callback_rows("TDR1", [{"stage": "GENERATING_AREA", "field": "project_name"}], True)
+        self.assertEqual(generating[0]["owner_id"], 0)
+        self.assertFalse(generating[0]["flag"])
         self.assertEqual(rows[0]["misMatchStage"], "OWNER_DETAIL")
         self.assertEqual(rows[0]["application_id"], "TDR1")
         for name in ("admin1", "admin2", "admin3", "admin4"):
