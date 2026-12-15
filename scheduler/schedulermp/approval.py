@@ -5,9 +5,12 @@ The Super Admin can see every vote. That account does not accept, reject, or com
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
+import re
+from pathlib import Path
 
 log = logging.getLogger("schedulermp.approval")
 
@@ -210,13 +213,117 @@ def reported_mismatches(rows: list) -> list:
     ]
 
 
+PROFILE_FIELDS = ("name", "department", "contactNumber", "designation", "email")
+MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
+
+
+def ensure_profiles(directory: dict) -> dict:
+    """Add empty profile fields without changing user ids or passwords."""
+    for row in directory.get("admins") or []:
+        for field in PROFILE_FIELDS:
+            row.setdefault(field, "")
+        row.setdefault("document", None)
+    return directory
+
+
+def public_document(document: dict | None) -> dict | None:
+    if not isinstance(document, dict) or not document.get("fileName"):
+        return None
+    return {
+        "fileName": document.get("fileName") or "",
+        "contentType": document.get("contentType") or "application/octet-stream",
+        "uploadedAt": document.get("uploadedAt") or "",
+        "uploadedBy": document.get("uploadedBy") or "",
+    }
+
+
 def public_accounts(directory: dict) -> list[dict]:
     rows = [
         {"role": "operator", "username": directory["operator"]["username"]},
         {"role": "superadmin", "username": directory["superadmin"]["username"]},
     ]
-    rows.extend({"role": "admin", "username": row["username"]} for row in directory["admins"])
+    for row in directory["admins"]:
+        rows.append(
+            {
+                "role": "admin",
+                "username": row["username"],
+                "name": row.get("name") or "",
+                "department": row.get("department") or "",
+                "contactNumber": row.get("contactNumber") or "",
+                "designation": row.get("designation") or "",
+                "email": row.get("email") or "",
+                "document": public_document(row.get("document")),
+            }
+        )
     return rows
+
+
+def update_profile(directory: dict, username: str, fields: dict) -> tuple[dict, dict]:
+    """Change profile text for one of the five admins. Login id and password stay as they are."""
+    current = username.strip()
+    updated = {
+        "operator": dict(directory["operator"]),
+        "superadmin": dict(directory["superadmin"]),
+        "admins": [dict(row) for row in directory["admins"]],
+    }
+    ensure_profiles(updated)
+    match = next((row for row in updated["admins"] if row["username"] == current), None)
+    if match is None:
+        raise ValueError(f"No admin account named {current}")
+    changes = {}
+    for field in PROFILE_FIELDS:
+        if field not in fields:
+            continue
+        value = str(fields.get(field) or "").strip()
+        if field == "email" and value and "@" not in value:
+            raise ValueError("Email must contain @")
+        if field == "contactNumber" and value and not re.fullmatch(r"[0-9+\-() ]{6,20}", value):
+            raise ValueError("Contact number must be 6 to 20 digits, spaces, or + - ( )")
+        previous = str(match.get(field) or "")
+        if previous != value:
+            changes[field] = {"from": previous, "to": value}
+            match[field] = value
+    return updated, changes
+
+
+def save_upload(root: str, relative_dir: str, file_name: str, content_type: str, data_b64: str, actor: str, at: str) -> dict:
+    """Store an optional PDF or other file. The returned record has no file bytes."""
+    name = Path(str(file_name or "")).name.strip()
+    if not name:
+        raise ValueError("A document needs a file name")
+    encoded = str(data_b64 or "").strip()
+    if "," in encoded and encoded.lower().startswith("data:"):
+        encoded = encoded.split(",", 1)[1]
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except Exception as exc:
+        raise ValueError("Document data is not valid base64") from exc
+    if not raw:
+        raise ValueError("The document is empty")
+    if len(raw) > MAX_DOCUMENT_BYTES:
+        raise ValueError("A document must be 5 MB or smaller")
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name)[:80] or "document"
+    folder = Path(root) / relative_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = re.sub(r"[^0-9]", "", at) or "file"
+    stored = folder / f"{stamp}-{safe}"
+    stored.write_bytes(raw)
+    relative = stored.relative_to(Path(root)).as_posix()
+    return {
+        "fileName": name,
+        "contentType": content_type.strip() or "application/octet-stream",
+        "storedName": relative,
+        "uploadedAt": at,
+        "uploadedBy": actor,
+    }
+
+
+def read_upload(root: str, stored_name: str) -> bytes:
+    root_path = Path(root).resolve()
+    target = (root_path / str(stored_name or "")).resolve()
+    if root_path not in target.parents or not target.is_file():
+        raise ValueError("That document is not available")
+    return target.read_bytes()
 
 
 def authenticate_directory(directory: dict, username: str, password: str) -> dict | None:

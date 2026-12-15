@@ -30,6 +30,7 @@ class StateStore:
         loaded.setdefault("cases", {})
         loaded.setdefault("callbacks", [])
         loaded.setdefault("accounts", None)
+        loaded.setdefault("audit", [])
         return loaded
 
     def _save(self) -> None:
@@ -62,6 +63,7 @@ class StateStore:
             cases = json.loads(json.dumps(self.data.get("cases") or {}))
             callbacks = json.loads(json.dumps(self.data.get("callbacks") or []))
             accounts = json.loads(json.dumps(self.data.get("accounts"))) if self.data.get("accounts") else None
+            audit = json.loads(json.dumps(self.data.get("audit") or []))
         return {
             "verifications": verifications,
             "jobs": jobs,
@@ -70,6 +72,7 @@ class StateStore:
             "cases": cases,
             "callbacks": callbacks,
             "accounts": accounts,
+            "audit": audit,
         }
 
     def verification(self, certificate_no: str) -> dict | None:
@@ -151,6 +154,18 @@ class StateStore:
         with self._lock:
             current = self.data.get("accounts")
             return json.loads(json.dumps(current)) if current else None
+
+    def audit(self) -> list:
+        with self._lock:
+            return json.loads(json.dumps(self.data.get("audit") or []))
+
+    def append_audit(self, entry: dict) -> dict:
+        saved = json.loads(json.dumps(entry))
+        with self._lock:
+            self.data.setdefault("audit", []).append(saved)
+            payload, generation = self._payload()
+        self._write(payload, generation)
+        return saved
 
     def save_accounts(self, directory: dict) -> dict:
         saved = json.loads(json.dumps(directory))

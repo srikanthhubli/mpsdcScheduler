@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import os
+import re
 import secrets
 import threading
 import time
@@ -360,31 +362,91 @@ class SchedulerApp:
         self.store.save_callbacks(still)
         return {"status": "SUCCESS", "pending": len(still), "retried": len(waiting)}
 
+    def document_dir(self) -> str:
+        folder = os.path.join(os.path.dirname(self.store.path), "documents")
+        os.makedirs(folder, exist_ok=True)
+        return folder
+
     def login_directory(self) -> dict:
-        from schedulermp.approval import directory_or_default
+        from schedulermp.approval import directory_or_default, ensure_profiles
 
         current = self.store.accounts()
-        directory = directory_or_default(current, self.settings.admin_username, self.settings.admin_password)
+        directory = ensure_profiles(directory_or_default(current, self.settings.admin_username, self.settings.admin_password))
         if not current or len(current.get("admins") or []) != 5:
             self.store.save_accounts(directory)
         return directory
 
-    def decide_case(self, application_id: str, actor: dict, decision: str, reason: str) -> dict:
-        from schedulermp.approval import callback_rows, decide
+    def update_admin_profile(self, actor: str, username: str, fields: dict, document: dict | None = None) -> dict:
+        from schedulermp.approval import public_accounts, save_upload, update_profile
+        from schedulermp.store import utc_now
+
+        directory, changes = update_profile(self.login_directory(), username, fields or {})
+        at = utc_now()
+        if document and (document.get("data") or document.get("fileName")):
+            meta = save_upload(
+                self.document_dir(),
+                f"profiles/{username}",
+                str(document.get("fileName") or ""),
+                str(document.get("contentType") or ""),
+                str(document.get("data") or ""),
+                actor,
+                at,
+            )
+            match = next(row for row in directory["admins"] if row["username"] == username.strip())
+            previous = (match.get("document") or {}).get("fileName") or ""
+            match["document"] = meta
+            changes["document"] = {"from": previous, "to": meta["fileName"]}
+        if changes:
+            self.store.save_accounts(directory)
+            only_document = set(changes) == {"document"}
+            self.store.append_audit(
+                {
+                    "at": at,
+                    "actor": actor,
+                    "action": "PROFILE_DOCUMENT" if only_document else "PROFILE_UPDATE",
+                    "target": username.strip(),
+                    "changes": changes,
+                }
+            )
+        return public_accounts(directory)
+
+    def decide_case(self, application_id: str, actor: dict, decision: str, reason: str, document: dict | None = None) -> dict:
+        from schedulermp.approval import callback_rows, decide, save_upload
         from schedulermp.store import utc_now
 
         case = self.store.cases().get(application_id)
         if not case:
             raise ValueError("No mismatch is open for that application")
+        at = utc_now()
         updated = decide(
             case,
             actor["username"],
             actor["role"],
             decision,
             reason,
-            utc_now(),
+            at,
             [row["username"] for row in self.login_directory()["admins"]],
         )
+        if document and (document.get("data") or document.get("fileName")):
+            meta = save_upload(
+                self.document_dir(),
+                "approvals/" + re.sub(r"[^A-Za-z0-9._-]+", "_", application_id),
+                str(document.get("fileName") or ""),
+                str(document.get("contentType") or ""),
+                str(document.get("data") or ""),
+                actor["username"],
+                at,
+            )
+            updated["votes"][actor["username"]]["document"] = meta
+            self.store.append_audit(
+                {
+                    "at": at,
+                    "actor": actor["username"],
+                    "action": "APPROVAL_DOCUMENT",
+                    "target": application_id,
+                    "changes": {"fileName": meta["fileName"], "admin": actor["username"]},
+                }
+            )
         self.store.save_case(application_id, updated)
         if updated.get("status") == "READY":
             threading.Thread(
@@ -685,6 +747,35 @@ def make_handler(app: SchedulerApp):
             self.wfile.write(raw)
             return True
 
+        def _send_document(self, path: str, query: dict) -> None:
+            from schedulermp.approval import read_upload
+
+            account = self._session()
+            if path == "/accounts/document":
+                if account.get("role") != "superadmin":
+                    raise PermissionError("Only the Super Admin can view profile documents")
+                username = str(query.get("username") or "").strip()
+                row = next((item for item in app.login_directory()["admins"] if item["username"] == username), None)
+                document = (row or {}).get("document") if isinstance(row, dict) else None
+            else:
+                application_id = str(query.get("applicationId") or "").strip()
+                username = str(query.get("username") or "").strip()
+                case = app.store.cases().get(application_id) or {}
+                vote = (case.get("votes") or {}).get(username) or {}
+                document = vote.get("document")
+                if account.get("role") != "superadmin" and account.get("username") != username:
+                    raise PermissionError("Only the Super Admin can view another admin's approval document")
+            if not isinstance(document, dict) or not document.get("storedName"):
+                raise ValueError("No document is stored for that record")
+            raw = read_upload(app.document_dir(), document["storedName"])
+            self.send_response(200)
+            self.send_header("Content-Type", document.get("contentType") or "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{document.get("fileName") or "document"}"')
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(raw)
+
         def do_GET(self):
             parsed = urlparse(self.path)
             if self._file(parsed.path):
@@ -712,12 +803,19 @@ def make_handler(app: SchedulerApp):
                 self._json(200, {"checks": app.store.checks()})
                 return
             if parsed.path == "/approvals":
-                from schedulermp.approval import reported_mismatches
+                from schedulermp.approval import public_document, reported_mismatches
 
                 approvals = []
                 for case in app.store.cases().values():
                     row = dict(case)
                     row["mismatches"] = reported_mismatches(case.get("mismatches"))
+                    votes = {}
+                    for name, vote in (case.get("votes") or {}).items():
+                        shown = dict(vote)
+                        if isinstance(shown.get("document"), dict):
+                            shown["document"] = public_document(shown["document"])
+                        votes[name] = shown
+                    row["votes"] = votes
                     approvals.append(row)
                 self._json(200, {
                     "approvals": approvals,
@@ -732,6 +830,15 @@ def make_handler(app: SchedulerApp):
                 if account.get("role") != "superadmin":
                     raise PermissionError("Only the Super Admin can view accounts")
                 self._json(200, {"accounts": public_accounts(app.login_directory())})
+                return
+            if parsed.path == "/audit":
+                account = self._session()
+                if account.get("role") != "superadmin":
+                    raise PermissionError("Only the Super Admin can view the audit log")
+                self._json(200, {"audit": app.store.audit()})
+                return
+            if parsed.path in {"/accounts/document", "/approvals/document"}:
+                self._send_document(parsed.path, query)
                 return
             if parsed.path == "/verifications":
                 snap = app.store.snapshot()["verifications"]
@@ -823,6 +930,7 @@ def make_handler(app: SchedulerApp):
                         account,
                         str(body.get("decision") or ""),
                         str(body.get("reason") or ""),
+                        body.get("document") if isinstance(body.get("document"), dict) else None,
                     )
                     self._json(200, updated)
                     return
@@ -858,6 +966,18 @@ def make_handler(app: SchedulerApp):
                         account["username"] = renamed
                     log.info("account updated %s %s", body.get("role"), renamed)
                     self._json(200, {"status": "SUCCESS", "accounts": public_accounts(directory)})
+                    return
+                if parsed.path == "/accounts/profile":
+                    account = self._session()
+                    if account.get("role") != "superadmin":
+                        raise PermissionError("Only the Super Admin can edit admin profiles")
+                    accounts = app.update_admin_profile(
+                        account["username"],
+                        str(body.get("username") or ""),
+                        body.get("profile") if isinstance(body.get("profile"), dict) else {},
+                        body.get("document") if isinstance(body.get("document"), dict) else None,
+                    )
+                    self._json(200, {"status": "SUCCESS", "accounts": accounts})
                     return
                 if parsed.path == "/verify":
                     application_id = str(body.get("applicationId") or body.get("application_id") or "")

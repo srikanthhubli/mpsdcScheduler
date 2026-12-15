@@ -763,12 +763,102 @@ function accountEditor() {
   </section>`;
 }
 
+function profileEditor() {
+  const admins = (state.accounts || []).filter((row) => row.role === "admin");
+  const options = admins.map((row) => `<option value="${escapeAttr(row.username)}" ${row.username === selected.username ? "selected" : ""}>${escapeHtml(row.username)}</option>`).join("");
+  const selected = admins.find((row) => row.username === state.profileUser) || admins[0] || {};
+  const file = selected.document && selected.document.fileName
+    ? `<p class="muted">Current document: ${escapeHtml(selected.document.fileName)}
+        <button type="button" data-download="profile" data-user="${escapeAttr(selected.username)}">Download</button></p>`
+    : `<p class="muted">No profile document uploaded.</p>`;
+  return `<section class="panel">
+    <h2>Admin profiles</h2>
+    <p class="muted">Name, department, contact number, designation, and email are stored on the five admin accounts. User ids and passwords are not changed here. A document is optional.</p>
+    <form id="profileForm" class="grid">
+      <label>Admin user<select name="username">${options}</select></label>
+      <label>Name<input name="name" value="${escapeAttr(selected.name || "")}" /></label>
+      <label>Department<input name="department" value="${escapeAttr(selected.department || "")}" /></label>
+      <label>Contact number<input name="contactNumber" value="${escapeAttr(selected.contactNumber || "")}" /></label>
+      <label>Designation<input name="designation" value="${escapeAttr(selected.designation || "")}" /></label>
+      <label>Email<input name="email" type="email" value="${escapeAttr(selected.email || "")}" /></label>
+      <label>Document<input name="document" type="file" /></label>
+      ${file}
+      <button type="submit">Save profile</button>
+    </form>
+  </section>
+  ${auditLog()}`;
+}
+
+function auditLog() {
+  const rows = [...(state.audit || [])].reverse();
+  const body = rows.map((row) => `<tr>
+    <td>${escapeHtml(row.at || "")}</td>
+    <td>${escapeHtml(row.actor || "")}</td>
+    <td>${escapeHtml(row.action || "")}</td>
+    <td>${escapeHtml(row.target || "")}</td>
+    <td>${escapeHtml(auditChanges(row.changes))}</td>
+  </tr>`).join("");
+  return `<section class="panel">
+    <h2>Profile and document audit</h2>
+    <p class="muted">Who changed an admin profile or uploaded a document, what changed, and when.</p>
+    ${rows.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Change</th></tr></thead>
+      <tbody>${body}</tbody>
+    </table></div>` : `<p class="muted">No profile or document changes yet.</p>`}
+  </section>`;
+}
+
+function auditChanges(changes) {
+  if (!changes || typeof changes !== "object") return "";
+  return Object.entries(changes).map(([field, value]) => {
+    if (value && typeof value === "object" && ("from" in value || "to" in value)) {
+      return `${field}: ${value.from || "blank"} → ${value.to || "blank"}`;
+    }
+    return `${field}: ${value}`;
+  }).join("; ");
+}
+
+function readChosenFile(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || "");
+      const comma = text.indexOf(",");
+      resolve({
+        fileName: file.name,
+        contentType: file.type || "application/octet-stream",
+        data: comma >= 0 ? text.slice(comma + 1) : text
+      });
+    };
+    reader.onerror = () => reject(new Error("Could not read the selected file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function downloadDocument(path, fileName) {
+  const response = await fetch(baseUrl() + path, { headers: headers() });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.message || "Could not download the document");
+  }
+  const blob = await response.blob();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = fileName || "document";
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
 async function loadAccounts() {
   if (state.role !== "superadmin") return;
   try {
     state.accounts = (await api("/accounts")).accounts || [];
+    state.audit = (await api("/audit")).audit || [];
   } catch (_error) {
-    state.accounts = [];
+    state.accounts = state.accounts || [];
+    state.audit = state.audit || [];
   }
 }
 
@@ -798,6 +888,37 @@ async function saveAccount(event) {
   }
 }
 
+async function saveProfile(event) {
+  event.preventDefault();
+  const form = new FormData(event.target);
+  const username = String(form.get("username") || "");
+  state.profileUser = username;
+  try {
+    const document = await readChosenFile(event.target.querySelector('input[name="document"]'));
+    const saved = await api("/accounts/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username,
+        profile: {
+          name: String(form.get("name") || ""),
+          department: String(form.get("department") || ""),
+          contactNumber: String(form.get("contactNumber") || ""),
+          designation: String(form.get("designation") || ""),
+          email: String(form.get("email") || "")
+        },
+        document
+      })
+    });
+    state.accounts = saved.accounts || [];
+    state.audit = (await api("/audit")).audit || [];
+    showNotice("Profile saved. The user id and password were not changed.");
+    renderApprovals();
+  } catch (error) {
+    showNotice(explain(error));
+  }
+}
+
 function renderApprovals() {
   if (!main.dataset.approvalBound) {
     main.dataset.approvalBound = "1";
@@ -812,17 +933,33 @@ function renderApprovals() {
         <thead><tr><th>Application</th><th>Status</th><th>Votes</th><th>Mismatches</th><th></th></tr></thead>
         <tbody>${rows.map(approvalRow).join("")}</tbody>
       </table></div>` : `<p class="muted">No mismatch is waiting.</p>`}
-      ${state.role === "superadmin" ? accountEditor() : ""}
+      ${state.role === "superadmin" ? accountEditor() + profileEditor() : ""}
     </section>`;
   const form = document.getElementById("accountForm");
   if (form) form.addEventListener("submit", saveAccount);
+  const profile = document.getElementById("profileForm");
+  if (profile) {
+    profile.addEventListener("submit", saveProfile);
+    const picker = profile.querySelector('select[name="username"]');
+    if (picker) {
+      picker.addEventListener("change", () => {
+        state.profileUser = picker.value;
+        renderApprovals();
+      });
+    }
+  }
 }
 
 function approvalRow(item) {
   const votes = item.votes || {};
   const voteText = (state.approvers || ["admin1", "admin2", "admin3", "admin4", "admin5"]).map((name) => {
     const vote = votes[name];
-    return `${name}: ${vote ? vote.decision : "pending"}`;
+    const file = vote && vote.document && vote.document.fileName ? ` (${vote.document.fileName})` : "";
+    const label = `${name}: ${vote ? vote.decision : "pending"}${file}`;
+    if (state.role === "superadmin" && vote && vote.document) {
+      return `${escapeHtml(label)} <button type="button" data-download="approval" data-id="${escapeAttr(item.applicationId)}" data-user="${escapeAttr(name)}">File</button>`;
+    }
+    return escapeHtml(label);
   }).join(" · ");
   const fields = shownMismatches(item.mismatches).map(mismatchLine).join("<br>") || "No compared field differs.";
   const reason = item.commitError
@@ -835,7 +972,7 @@ function approvalRow(item) {
   return `<tr>
     <td>${escapeHtml(item.applicationId)}</td>
     <td>${pill(item.status)}</td>
-    <td>${escapeHtml(voteText)}</td>
+    <td>${voteText}</td>
     <td>${fields}</td>
     <td>${approvalActions(item)}</td>
   </tr>${reason}${written}`;
@@ -851,7 +988,8 @@ function mismatchLine(row) {
 function approvalActions(item) {
   const id = escapeAttr(item.applicationId);
   if (state.role === "admin" && item.status === "PENDING" && !(item.votes || {})[state.username]) {
-    return `<button type="button" data-decision="ACCEPT" data-id="${id}">Accept</button>
+    return `<label class="muted">Optional file<input type="file" data-approval-file="${id}" /></label>
+      <button type="button" data-decision="ACCEPT" data-id="${id}">Accept</button>
       <button type="button" class="secondary" data-decision="REJECT" data-id="${id}">Reject</button>`;
   }
   if (state.role === "superadmin" && item.status === "REJECTED") {
@@ -863,13 +1001,30 @@ function approvalActions(item) {
 }
 
 async function onApproval(event) {
+  const download = event.target.closest("[data-download]");
+  if (download && state.screen === "approvals") {
+    try {
+      const path = download.dataset.download === "profile"
+        ? `/accounts/document?username=${encodeURIComponent(download.dataset.user || "")}`
+        : `/approvals/document?applicationId=${encodeURIComponent(download.dataset.id || "")}&username=${encodeURIComponent(download.dataset.user || "")}`;
+      await downloadDocument(path, "document");
+    } catch (error) {
+      showNotice(explain(error));
+    }
+    return;
+  }
   const button = event.target.closest("[data-decision], [data-review]");
   if (!button || state.screen !== "approvals") return;
   const applicationId = button.dataset.id;
   const reason = button.dataset.decision === "REJECT" || button.dataset.review ? (window.prompt("Reason") || "") : "";
   const path = button.dataset.decision ? "/approvals/decision" : "/approvals/review";
+  let document = null;
+  if (button.dataset.decision) {
+    const input = main.querySelector(`[data-approval-file="${CSS.escape(applicationId)}"]`);
+    document = await readChosenFile(input);
+  }
   const body = button.dataset.decision
-    ? { applicationId, decision: button.dataset.decision, reason }
+    ? { applicationId, decision: button.dataset.decision, reason, document }
     : { applicationId, action: button.dataset.review, reason };
   try {
     await api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

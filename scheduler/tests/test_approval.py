@@ -73,6 +73,36 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(more, [])
         self.assertEqual(len(rows), 1)
 
+    def test_profile_fields_do_not_change_the_login(self):
+        import base64
+        import tempfile
+
+        from schedulermp.approval import authenticate_directory, read_upload, save_upload, update_profile
+
+        directory = {
+            "operator": {"username": "admin", "password": "admin"},
+            "superadmin": {"username": "superadmin", "password": "admin"},
+            "admins": [{"username": f"admin{index}", "password": "admin"} for index in range(1, 6)],
+        }
+        updated, changes = update_profile(
+            directory,
+            "admin1",
+            {"name": "Kuldeep", "department": "TDR", "contactNumber": "9876543210", "designation": "Officer", "email": "kuldeep@example.com"},
+        )
+        self.assertEqual(updated["admins"][0]["username"], "admin1")
+        self.assertEqual(updated["admins"][0]["password"], "admin")
+        self.assertEqual(updated["admins"][0]["name"], "Kuldeep")
+        self.assertEqual(changes["email"]["to"], "kuldeep@example.com")
+        self.assertEqual(authenticate_directory(updated, "admin1", "admin")["role"], "admin")
+        with tempfile.TemporaryDirectory() as folder:
+            meta = save_upload(folder, "profiles/admin1", "note.pdf", "application/pdf", base64.b64encode(b"%PDF-1.4").decode(), "superadmin", "2026-12-15T04:30:00Z")
+            self.assertEqual(read_upload(folder, meta["storedName"]), b"%PDF-1.4")
+        case, _rows = open_case(None, MISMATCH, "2026-12-15T04:30:00Z")
+        case = decide(case, "admin1", "admin", "ACCEPT", "", "2026-12-15T04:31:00Z")
+        case["votes"]["admin1"]["document"] = {"fileName": "note.pdf"}
+        self.assertEqual(case["status"], "PENDING")
+        self.assertEqual(case["votes"]["admin1"]["decision"], "ACCEPT")
+
 
 if __name__ == "__main__":
     unittest.main()
