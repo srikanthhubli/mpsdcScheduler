@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "TDR Scheduler",
-    "description": "Calls the TDR scheduler. Run Login first. The test script stores the returned token in {{token}}. Business calls send Authorization: Bearer {{token}}.\n\nAccounts: operator admin/admin, admin1 to admin5 password admin, superadmin/admin. See ACCOUNTS.md.\n\nIncludes verify, approvals, and callback retry. Phase runs can take minutes. Use limit 1 while checking.",
+    "description": "Calls the TDR scheduler. Run Login first. The test script stores the returned token in {{token}}. Business calls send Authorization: Bearer {{token}}.\n\nAccounts: operator admin/admin, admin1 to admin5 password admin, superadmin/admin. See ACCOUNTS.md. Profile edits and admin edit history require the Super Admin token.\n\nIncludes verify, approvals, admin profiles, admin edit history, and callback retry. Phase runs can take minutes. Use limit 1 while checking.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -255,9 +255,9 @@
       "request": {
         "method": "POST",
         "header": [{"key": "Content-Type", "value": "application/json"}],
-        "body": {"mode": "raw", "raw": "{\n  \"applicationId\": \"{{applicationId}}\",\n  \"decision\": \"ACCEPT\",\n  \"reason\": \"\"\n}"},
+        "body": {"mode": "raw", "raw": "{\n  \"applicationId\": \"{{applicationId}}\",\n  \"decision\": \"ACCEPT\",\n  \"reason\": \"\",\n  \"document\": null\n}"},
         "url": "{{baseUrl}}/approvals/decision",
-        "description": "Sign in as admin1 to admin5. decision is ACCEPT or REJECT. REJECT needs a reason. The fifth ACCEPT commits the correction, then calls UpdateMisMatchStatus with flag false."
+        "description": "Sign in as admin1 to admin5. decision is ACCEPT or REJECT. REJECT needs a reason. document is optional: { fileName, contentType, data } where data is base64. Leave it null to approve without a file. The fifth ACCEPT commits the correction, then calls UpdateMisMatchStatus with flag false. A file over 5 MB, an empty file, or bad base64 is rejected. The vote itself is unchanged."
       }
     },
     {
@@ -276,7 +276,71 @@
         "method": "GET",
         "header": [],
         "url": "{{baseUrl}}/accounts",
-        "description": "Super Admin only. Returns user ids and roles. Passwords are not included."
+        "description": "Super Admin only. Returns the operator, the Super Admin, and the five admin users. Admin rows include name, department, contactNumber, designation, email, and document file name. Passwords are not included. A non-Super Admin receives 403."
+      }
+    },
+    {
+      "name": "Update admin profile",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "body": {"mode": "raw", "raw": "{\n  \"username\": \"admin1\",\n  \"profile\": {\n    \"name\": \"Kuldeep\",\n    \"department\": \"TDR\",\n    \"contactNumber\": \"9876543210\",\n    \"designation\": \"Officer\",\n    \"email\": \"kuldeep@example.com\"\n  },\n  \"document\": null\n}"},
+        "url": "{{baseUrl}}/accounts/profile",
+        "description": "Super Admin only. Updates profile text for one of the five admin users. User id and password are not changed. Omit a profile field to leave it as it is. Email must contain @ when set. Contact number must be 6 to 20 digits, spaces, or + - ( ). document is optional: { fileName, contentType, data } with data as base64, or null. Empty file, bad base64, or a file over 5 MB is rejected. An unknown admin or a blank username returns 400. No actual change does not add a history row."
+      }
+    },
+    {
+      "name": "Admin edit history",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/accounts/history",
+        "description": "Super Admin only. Same response as GET /audit. history lists who made the change (actor), which admin was changed (admin), and each field as oldValue and newValue. Actions: PROFILE_UPDATE, PROFILE_DOCUMENT, ACCOUNT_UPDATE, APPROVAL_DOCUMENT. A password change is recorded as (hidden) to (updated). The password text is never returned. An empty log returns count 0 and history []."
+      }
+    },
+    {
+      "name": "Admin edit history for one admin",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/accounts/history?admin=admin1",
+          "host": ["{{baseUrl}}"],
+          "path": ["accounts", "history"],
+          "query": [{"key": "admin", "value": "admin1", "description": "Admin user id. username is also accepted."}]
+        },
+        "description": "Super Admin only. Same history, limited to one admin user id."
+      }
+    },
+    {
+      "name": "Download profile document",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/accounts/document?username=admin1",
+          "host": ["{{baseUrl}}"],
+          "path": ["accounts", "document"],
+          "query": [{"key": "username", "value": "admin1"}]
+        },
+        "description": "Super Admin only. Returns the file stored on that admin profile. 400 when that admin has no document."
+      }
+    },
+    {
+      "name": "Download approval document",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/approvals/document?applicationId={{applicationId}}&username=admin1",
+          "host": ["{{baseUrl}}"],
+          "path": ["approvals", "document"],
+          "query": [
+            {"key": "applicationId", "value": "{{applicationId}}"},
+            {"key": "username", "value": "admin1", "description": "The admin who attached the file with Accept or Reject."}
+          ]
+        },
+        "description": "Super Admin can download any vote file. An admin can download only the file on their own vote. 400 when that vote has no document."
       }
     },
     {
