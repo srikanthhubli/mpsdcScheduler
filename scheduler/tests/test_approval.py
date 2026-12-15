@@ -103,6 +103,47 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(case["status"], "PENDING")
         self.assertEqual(case["votes"]["admin1"]["decision"], "ACCEPT")
 
+    def test_admin_edit_history_shows_old_and_new_without_the_password(self):
+        from schedulermp.approval import account_changes, history_entries, public_accounts, update_profile
+
+        directory = {
+            "operator": {"username": "admin", "password": "admin"},
+            "superadmin": {"username": "superadmin", "password": "admin"},
+            "admins": [{"username": f"admin{index}", "password": "admin"} for index in range(1, 6)] + ["not-a-row"],
+        }
+        shown = public_accounts(directory)
+        self.assertEqual([row["username"] for row in shown if row["role"] == "admin"], [f"admin{index}" for index in range(1, 6)])
+        self.assertTrue(all("password" not in row for row in shown))
+        updated, changes = update_profile(directory, "admin2", {"name": "Nitin", "email": "nitin@example.com"})
+        self.assertEqual(changes["name"], {"from": "", "to": "Nitin"})
+        self.assertEqual(updated["admins"][1]["password"], "admin")
+        with self.assertRaises(ValueError):
+            update_profile(directory, "", {"name": "X"})
+        with self.assertRaises(ValueError):
+            update_profile(directory, "missing", {"name": "X"})
+        with self.assertRaises(ValueError):
+            update_profile(directory, "admin1", {"email": "not-an-email"})
+        with self.assertRaises(ValueError):
+            update_profile(directory, "admin1", {"contactNumber": "12"})
+        login = account_changes(directory, "admin", "admin1", "kuldeep", "secret-value")
+        self.assertEqual(login["username"], {"from": "admin1", "to": "kuldeep"})
+        self.assertEqual(login["password"], {"from": "(hidden)", "to": "(updated)"})
+        self.assertNotIn("secret-value", str(login))
+        same = account_changes(directory, "admin", "admin1", "", "admin")
+        self.assertEqual(same, {})
+        history = history_entries([
+            {"at": "2026-12-15T05:00:00Z", "actor": "superadmin", "action": "PROFILE_UPDATE", "target": "admin2", "changes": changes},
+            {"at": "2026-12-15T05:01:00Z", "actor": "superadmin", "action": "ACCOUNT_UPDATE", "target": "admin1", "admin": "admin1", "changes": {"password": "secret-value", "username": login["username"]}},
+            {"at": "2026-12-15T05:02:00Z", "actor": "superadmin", "action": "PROFILE_UPDATE", "target": "admin3", "changes": {"name": {"from": "A", "to": "B"}}},
+        ], "admin1")
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["actor"], "superadmin")
+        self.assertEqual(history[0]["admin"], "admin1")
+        password = next(item for item in history[0]["details"] if item["field"] == "password")
+        self.assertEqual(password["oldValue"], "(hidden)")
+        self.assertEqual(password["newValue"], "(updated)")
+        self.assertNotIn("secret-value", str(history))
+
 
 if __name__ == "__main__":
     unittest.main()

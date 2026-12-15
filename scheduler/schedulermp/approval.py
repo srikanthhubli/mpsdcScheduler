@@ -198,8 +198,9 @@ def directory_or_default(saved: dict | None, operator_user: str, operator_passwo
     admins = (saved or {}).get("admins") or []
     operator = (saved or {}).get("operator") or {}
     superadmin = (saved or {}).get("superadmin") or {}
-    if len(admins) == 5 and operator.get("username") and operator.get("password") and superadmin.get("username") and superadmin.get("password"):
-        return {"operator": dict(operator), "superadmin": dict(superadmin), "admins": [dict(row) for row in admins]}
+    admin_rows = [dict(row) for row in admins if isinstance(row, dict) and row.get("username") and row.get("password")]
+    if len(admin_rows) == 5 and operator.get("username") and operator.get("password") and superadmin.get("username") and superadmin.get("password"):
+        return {"operator": dict(operator), "superadmin": dict(superadmin), "admins": admin_rows}
     return default_directory(operator_user, operator_password)
 
 
@@ -219,10 +220,17 @@ MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
 
 def ensure_profiles(directory: dict) -> dict:
     """Add empty profile fields without changing user ids or passwords."""
+    if not isinstance(directory, dict):
+        return directory
+    admins = []
     for row in directory.get("admins") or []:
+        if not isinstance(row, dict):
+            continue
         for field in PROFILE_FIELDS:
             row.setdefault(field, "")
         row.setdefault("document", None)
+        admins.append(row)
+    directory["admins"] = admins
     return directory
 
 
@@ -238,11 +246,17 @@ def public_document(document: dict | None) -> dict | None:
 
 
 def public_accounts(directory: dict) -> list[dict]:
-    rows = [
-        {"role": "operator", "username": directory["operator"]["username"]},
-        {"role": "superadmin", "username": directory["superadmin"]["username"]},
-    ]
-    for row in directory["admins"]:
+    """Account rows safe for the dashboard. Passwords are never included."""
+    directory = directory if isinstance(directory, dict) else {}
+    rows = []
+    for role in ("operator", "superadmin"):
+        account = directory.get(role)
+        username = account.get("username") if isinstance(account, dict) else ""
+        if username:
+            rows.append({"role": role, "username": username})
+    for row in directory.get("admins") or []:
+        if not isinstance(row, dict) or not str(row.get("username") or "").strip():
+            continue
         rows.append(
             {
                 "role": "admin",
@@ -260,11 +274,15 @@ def public_accounts(directory: dict) -> list[dict]:
 
 def update_profile(directory: dict, username: str, fields: dict) -> tuple[dict, dict]:
     """Change profile text for one of the five admins. Login id and password stay as they are."""
-    current = username.strip()
+    current = str(username or "").strip()
+    if not current:
+        raise ValueError("Choose an admin user")
+    if not isinstance(fields, dict):
+        fields = {}
     updated = {
         "operator": dict(directory["operator"]),
         "superadmin": dict(directory["superadmin"]),
-        "admins": [dict(row) for row in directory["admins"]],
+        "admins": [dict(row) for row in directory.get("admins") or [] if isinstance(row, dict)],
     }
     ensure_profiles(updated)
     match = next((row for row in updated["admins"] if row["username"] == current), None)
@@ -337,6 +355,79 @@ def authenticate_directory(directory: dict, username: str, password: str) -> dic
     return None
 
 
+def account_changes(directory: dict, role: str, username: str, new_username: str, password: str) -> dict:
+    """Old and new login values for the audit log. The password text is never stored."""
+    role = str(role or "").strip().lower()
+    current = str(username or "").strip()
+    renamed = str(new_username or username or "").strip()
+    secret = str(password or "").strip()
+    directory = directory if isinstance(directory, dict) else {}
+    if role == "admin":
+        match = next(
+            (row for row in directory.get("admins") or [] if isinstance(row, dict) and row.get("username") == current),
+            None,
+        )
+    else:
+        account = directory.get(role)
+        match = account if isinstance(account, dict) and account.get("username") == current else None
+    if match is None:
+        return {}
+    changes = {}
+    if renamed and renamed != current:
+        changes["username"] = {"from": current, "to": renamed}
+    if secret and secret != str(match.get("password") or ""):
+        changes["password"] = {"from": "(hidden)", "to": "(updated)"}
+    return changes
+
+
+def history_entries(entries: list | None, admin: str = "") -> list[dict]:
+    """Audit rows for the Super Admin dashboard: who, which admin, old value, new value."""
+    wanted = str(admin or "").strip()
+    rows = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        shown = present_history(entry)
+        if wanted and wanted not in {shown["admin"], shown["target"]}:
+            continue
+        rows.append(shown)
+    return rows
+
+
+def present_history(entry: dict) -> dict:
+    raw = entry.get("changes") if isinstance(entry.get("changes"), dict) else {}
+    changes = {}
+    details = []
+    for field, value in raw.items():
+        if field == "password":
+            safe = {"from": "(hidden)", "to": "(updated)"}
+        elif isinstance(value, dict) and ("from" in value or "to" in value):
+            safe = {
+                "from": "" if value.get("from") is None else str(value.get("from")),
+                "to": "" if value.get("to") is None else str(value.get("to")),
+            }
+        else:
+            safe = {"from": "", "to": "" if value is None else str(value)}
+        changes[field] = safe
+        details.append({"field": field, "oldValue": safe["from"], "newValue": safe["to"]})
+    action = entry.get("action") or ""
+    target = entry.get("target") or ""
+    admin_name = entry.get("admin") or ""
+    if not admin_name and action in {"PROFILE_UPDATE", "PROFILE_DOCUMENT", "ACCOUNT_UPDATE"}:
+        admin_name = target
+    if not admin_name and isinstance(raw.get("admin"), str):
+        admin_name = raw["admin"]
+    return {
+        "at": entry.get("at") or "",
+        "actor": entry.get("actor") or "",
+        "admin": admin_name,
+        "action": action,
+        "target": target,
+        "changes": changes,
+        "details": details,
+    }
+
+
 def update_login(directory: dict, role: str, username: str, new_username: str, password: str) -> dict:
     role = role.strip().lower()
     if role not in {"operator", "superadmin", "admin"}:
@@ -349,7 +440,7 @@ def update_login(directory: dict, role: str, username: str, new_username: str, p
     updated = {
         "operator": dict(directory["operator"]),
         "superadmin": dict(directory["superadmin"]),
-        "admins": [dict(row) for row in directory["admins"]],
+        "admins": [dict(row) for row in directory.get("admins") or [] if isinstance(row, dict)],
     }
     if role == "admin":
         match = next((row for row in updated["admins"] if row["username"] == current), None)

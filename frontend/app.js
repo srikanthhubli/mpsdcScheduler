@@ -1,5 +1,5 @@
 const screens = ["overview", "verifications", "jobs", "run", "approvals"];
-const state = { screen: "overview", status: null, verifications: {}, jobs: {}, approvals: [], detail: null, message: "", token: sessionStorage.getItem("tdrToken") || "", role: sessionStorage.getItem("tdrRole") || "", username: sessionStorage.getItem("tdrUser") || "", runs: { phase1: null, phase2: null, phase3: null }, runTimer: 0, seenRuns: {}, jobMode: "all" };
+const state = { screen: "overview", status: null, verifications: {}, jobs: {}, approvals: [], detail: null, message: "", token: sessionStorage.getItem("tdrToken") || "", role: sessionStorage.getItem("tdrRole") || "", username: sessionStorage.getItem("tdrUser") || "", runs: { phase1: null, phase2: null, phase3: null }, runTimer: 0, seenRuns: {}, jobMode: "all", accounts: [], audit: [], accountError: "", auditError: "", accountsLoaded: false, profileUser: "" };
 
 const apiBaseInput = document.querySelector("#apiBase");
 const health = document.querySelector("#health");
@@ -751,11 +751,16 @@ function shownMismatches(rows) {
 function accountEditor() {
   const accounts = state.accounts || [];
   const options = accounts.map((row) => `<option value="${escapeAttr(row.role)}:${escapeAttr(row.username)}">${escapeHtml(row.role)} · ${escapeHtml(row.username)}</option>`).join("");
+  const empty = state.accountError
+    ? "Accounts did not load"
+    : (state.accountsLoaded ? "No accounts are stored" : "Loading accounts");
+  const problem = state.accountError ? `<p class="form-error">${escapeHtml(state.accountError)}</p>` : "";
   return `<section class="panel">
     <h2>User ids and passwords</h2>
     <p class="muted">Super Admin can change the operator, the five admin users, and the Super Admin login. The new password replaces the saved one.</p>
+    ${problem}
     <form id="accountForm" class="grid">
-      <label>Account<select name="account">${options || `<option value="">Loading accounts</option>`}</select></label>
+      <label>Account<select name="account">${options || `<option value="">${escapeHtml(empty)}</option>`}</select></label>
       <label>New user id<input name="newUsername" placeholder="Leave blank to keep the current id" /></label>
       <label>New password<input name="password" type="password" required /></label>
       <button type="submit">Save login</button>
@@ -765,8 +770,8 @@ function accountEditor() {
 
 function profileEditor() {
   const admins = (state.accounts || []).filter((row) => row.role === "admin");
-  const options = admins.map((row) => `<option value="${escapeAttr(row.username)}" ${row.username === selected.username ? "selected" : ""}>${escapeHtml(row.username)}</option>`).join("");
   const selected = admins.find((row) => row.username === state.profileUser) || admins[0] || {};
+  const options = admins.map((row) => `<option value="${escapeAttr(row.username)}" ${row.username === selected.username ? "selected" : ""}>${escapeHtml(row.name ? `${row.username} · ${row.name}` : row.username)}</option>`).join("");
   const file = selected.document && selected.document.fileName
     ? `<p class="muted">Current document: ${escapeHtml(selected.document.fileName)}
         <button type="button" data-download="profile" data-user="${escapeAttr(selected.username)}">Download</button></p>`
@@ -775,7 +780,7 @@ function profileEditor() {
     <h2>Admin profiles</h2>
     <p class="muted">Name, department, contact number, designation, and email are stored on the five admin accounts. User ids and passwords are not changed here. A document is optional.</p>
     <form id="profileForm" class="grid">
-      <label>Admin user<select name="username">${options}</select></label>
+      <label>Admin user<select name="username">${options || `<option value="">${escapeHtml(state.accountError ? "Admin users did not load" : "No admin users")}</option>`}</select></label>
       <label>Name<input name="name" value="${escapeAttr(selected.name || "")}" /></label>
       <label>Department<input name="department" value="${escapeAttr(selected.department || "")}" /></label>
       <label>Contact number<input name="contactNumber" value="${escapeAttr(selected.contactNumber || "")}" /></label>
@@ -791,24 +796,37 @@ function profileEditor() {
 
 function auditLog() {
   const rows = [...(state.audit || [])].reverse();
+  const labels = {
+    PROFILE_UPDATE: "Profile update",
+    PROFILE_DOCUMENT: "Document upload",
+    ACCOUNT_UPDATE: "Login change",
+    APPROVAL_DOCUMENT: "Approval document"
+  };
   const body = rows.map((row) => `<tr>
     <td>${escapeHtml(row.at || "")}</td>
     <td>${escapeHtml(row.actor || "")}</td>
-    <td>${escapeHtml(row.action || "")}</td>
-    <td>${escapeHtml(row.target || "")}</td>
-    <td>${escapeHtml(auditChanges(row.changes))}</td>
+    <td>${escapeHtml(row.admin || row.target || "")}</td>
+    <td>${escapeHtml(labels[row.action] || row.action || "")}</td>
+    <td>${escapeHtml(auditChanges(row))}</td>
   </tr>`).join("");
+  const problem = state.auditError ? `<p class="form-error">${escapeHtml(state.auditError)}</p>` : "";
   return `<section class="panel">
-    <h2>Profile and document audit</h2>
-    <p class="muted">Who changed an admin profile or uploaded a document, what changed, and when.</p>
+    <h2>Admin edit history</h2>
+    <p class="muted">Who changed an admin, which admin was changed, and the old value beside the new value. The same list is returned by GET /accounts/history.</p>
+    ${problem}
     ${rows.length ? `<div class="table-wrap"><table>
-      <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Change</th></tr></thead>
+      <thead><tr><th>When</th><th>Who</th><th>Admin</th><th>Change</th><th>Old value → new value</th></tr></thead>
       <tbody>${body}</tbody>
-    </table></div>` : `<p class="muted">No profile or document changes yet.</p>`}
+    </table></div>` : `<p class="muted">No admin edits yet.</p>`}
   </section>`;
 }
 
-function auditChanges(changes) {
+function auditChanges(row) {
+  const details = row && Array.isArray(row.details) ? row.details : [];
+  if (details.length) {
+    return details.map((item) => `${item.field}: ${item.oldValue || "blank"} → ${item.newValue || "blank"}`).join("; ");
+  }
+  const changes = row && row.changes;
   if (!changes || typeof changes !== "object") return "";
   return Object.entries(changes).map(([field, value]) => {
     if (value && typeof value === "object" && ("from" in value || "to" in value)) {
@@ -853,13 +871,26 @@ async function downloadDocument(path, fileName) {
 
 async function loadAccounts() {
   if (state.role !== "superadmin") return;
+  state.accountError = "";
+  state.auditError = "";
   try {
-    state.accounts = (await api("/accounts")).accounts || [];
-    state.audit = (await api("/audit")).audit || [];
-  } catch (_error) {
-    state.accounts = state.accounts || [];
-    state.audit = state.audit || [];
+    const body = await api("/accounts");
+    state.accounts = Array.isArray(body.accounts) ? body.accounts : [];
+    const admins = state.accounts.filter((row) => row.role === "admin");
+    if (!state.accounts.length) state.accountError = "No accounts were returned.";
+    else if (admins.length !== 5) state.accountError = `Expected five admin users. The server returned ${admins.length}.`;
+  } catch (error) {
+    state.accounts = [];
+    state.accountError = explain(error);
   }
+  try {
+    const body = await api("/accounts/history");
+    state.audit = Array.isArray(body.history) ? body.history : (Array.isArray(body.audit) ? body.audit : []);
+  } catch (error) {
+    state.audit = [];
+    state.auditError = explain(error);
+  }
+  state.accountsLoaded = true;
 }
 
 async function saveAccount(event) {
@@ -881,6 +912,8 @@ async function saveAccount(event) {
       })
     });
     state.accounts = saved.accounts || [];
+    state.accountError = "";
+    state.audit = (await api("/accounts/history")).history || [];
     showNotice("Login updated.");
     renderApprovals();
   } catch (error) {
@@ -911,7 +944,8 @@ async function saveProfile(event) {
       })
     });
     state.accounts = saved.accounts || [];
-    state.audit = (await api("/audit")).audit || [];
+    state.accountError = "";
+    state.audit = (await api("/accounts/history")).history || [];
     showNotice("Profile saved. The user id and password were not changed.");
     renderApprovals();
   } catch (error) {
@@ -1045,7 +1079,6 @@ async function refresh() {
     const approvals = await api("/approvals");
     state.approvals = approvals.approvals || [];
     state.approvers = approvals.approvers || state.approvers || [];
-    if (state.role === "superadmin") await loadAccounts();
     state.message = "";
     showNotice("");
   } catch (error) {
@@ -1059,6 +1092,7 @@ async function refresh() {
       showApp(false);
     }
   }
+  if (state.token && state.role === "superadmin") await loadAccounts();
   render();
 }
 

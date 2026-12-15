@@ -784,6 +784,10 @@ def make_handler(app: SchedulerApp):
                 return
             try:
                 self._get(parsed)
+            except PermissionError as exc:
+                self._json(403, {"status": "FAILED", "message": str(exc)})
+            except ValueError as exc:
+                self._json(400, {"status": "FAILED", "message": str(exc)})
             except Exception as exc:
                 self._fail(exc)
 
@@ -811,15 +815,23 @@ def make_handler(app: SchedulerApp):
                     row["mismatches"] = reported_mismatches(case.get("mismatches"))
                     votes = {}
                     for name, vote in (case.get("votes") or {}).items():
+                        if not isinstance(vote, dict):
+                            votes[str(name)] = {"decision": str(vote or "")}
+                            continue
                         shown = dict(vote)
                         if isinstance(shown.get("document"), dict):
                             shown["document"] = public_document(shown["document"])
                         votes[name] = shown
                     row["votes"] = votes
                     approvals.append(row)
+                admins = app.login_directory().get("admins") or []
                 self._json(200, {
                     "approvals": approvals,
-                    "approvers": [row["username"] for row in app.login_directory()["admins"]],
+                    "approvers": [
+                        row.get("username")
+                        for row in admins
+                        if isinstance(row, dict) and row.get("username")
+                    ],
                     "callbacksPending": len(app.store.callbacks()),
                 })
                 return
@@ -831,11 +843,14 @@ def make_handler(app: SchedulerApp):
                     raise PermissionError("Only the Super Admin can view accounts")
                 self._json(200, {"accounts": public_accounts(app.login_directory())})
                 return
-            if parsed.path == "/audit":
+            if parsed.path in {"/audit", "/accounts/history"}:
+                from schedulermp.approval import history_entries
+
                 account = self._session()
                 if account.get("role") != "superadmin":
-                    raise PermissionError("Only the Super Admin can view the audit log")
-                self._json(200, {"audit": app.store.audit()})
+                    raise PermissionError("Only the Super Admin can view admin edit history")
+                history = history_entries(app.store.audit(), query.get("admin") or query.get("username") or "")
+                self._json(200, {"status": "SUCCESS", "count": len(history), "history": history, "audit": history})
                 return
             if parsed.path in {"/accounts/document", "/approvals/document"}:
                 self._send_document(parsed.path, query)
@@ -948,20 +963,43 @@ def make_handler(app: SchedulerApp):
                     self._json(200, app.retry_callbacks())
                     return
                 if parsed.path == "/accounts":
-                    from schedulermp.approval import public_accounts, update_login
+                    from schedulermp.approval import account_changes, public_accounts, update_login
+                    from schedulermp.store import utc_now
 
                     account = self._session()
                     if account.get("role") != "superadmin":
                         raise PermissionError("Only the Super Admin can change a user id or password")
+
+                    role = str(body.get("role") or "")
+                    current_name = str(body.get("username") or "")
+                    before = app.login_directory()
+                    changes = account_changes(
+                        before,
+                        role,
+                        current_name,
+                        str(body.get("newUsername") or ""),
+                        str(body.get("password") or ""),
+                    )
                     directory = update_login(
-                        app.login_directory(),
-                        str(body.get("role") or ""),
-                        str(body.get("username") or ""),
+                        before,
+                        role,
+                        current_name,
                         str(body.get("newUsername") or ""),
                         str(body.get("password") or ""),
                     )
                     app.store.save_accounts(directory)
                     renamed = str(body.get("newUsername") or body.get("username") or "").strip()
+                    if changes:
+                        app.store.append_audit(
+                            {
+                                "at": utc_now(),
+                                "actor": account.get("username") or "",
+                                "action": "ACCOUNT_UPDATE",
+                                "target": current_name.strip(),
+                                "admin": current_name.strip() if role.strip().lower() == "admin" else "",
+                                "changes": changes,
+                            }
+                        )
                     if account.get("username") == str(body.get("username") or "").strip() and renamed:
                         account["username"] = renamed
                     log.info("account updated %s %s", body.get("role"), renamed)
