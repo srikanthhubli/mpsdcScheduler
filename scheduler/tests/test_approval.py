@@ -184,6 +184,14 @@ class ApprovalTests(unittest.TestCase):
         merged = merge_detected(third, _value("450", "100")["mismatches"])
         self.assertEqual(merged[0]["tdrDatabaseValue"], "450")
         self.assertIsNone(merge_detected(third, _value("400", "100")["mismatches"]))
+        from schedulermp.approval import approval_audit
+
+        trail = approval_audit(third)
+        self.assertEqual(trail["activeVersion"], 3)
+        self.assertEqual(trail["active"]["votes"], {})
+        self.assertEqual(len(trail["audit"]), 2)
+        self.assertEqual(trail["audit"][0]["status"], "SUPERSEDED")
+        self.assertEqual(trail["audit"][0]["votes"]["admin1"]["decision"], "ACCEPT")
 
 
 def _value(tdr: str, chain: str) -> dict:

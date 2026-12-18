@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "TDR Scheduler",
-    "description": "Calls the TDR scheduler. Run Login first. The test script stores the returned token in {{token}}. Business calls send Authorization: Bearer {{token}}.\n\nAccounts: operator admin/admin, admin1 to admin5 password admin, superadmin/admin. See ACCOUNTS.md. Profile edits and admin edit history require the Super Admin token.\n\nIncludes verify, approvals, admin profiles, admin edit history, and callback retry. Phase runs can take minutes. Use limit 1 while checking.",
+    "description": "Calls the TDR scheduler. Run Login first. The test script stores the returned token in {{token}}. Business calls send Authorization: Bearer {{token}}.\n\nAccounts: operator admin/admin, admin1 to admin5 password admin, superadmin/admin. See ACCOUNTS.md. Profile edits and admin edit history require the Super Admin token.\n\nIncludes verify, approvals, mismatch version audit, admin profiles, admin edit history, and callback retry. Phase runs can take minutes. Use limit 1 while checking.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -238,7 +238,7 @@
         "header": [{"key": "Content-Type", "value": "application/json"}],
         "body": {"mode": "raw", "raw": "{\n  \"applicationId\": \"{{applicationId}}\"\n}"},
         "url": "{{baseUrl}}/verify",
-        "description": "Compares blockchain-managed fields for one application. Does not write to the chain. MATCH returns only the status. MISMATCH returns the differing fields. A blank blockchain value is not a mismatch. A missing application returns NOT_FOUND."
+        "description": "Compares blockchain-managed fields for one application. Does not write to the chain. MATCH returns only the status. MISMATCH returns the differing fields and opens version 1, or replaces the active version when the TDR snapshot changed. The same snapshot does not create another version. A blank blockchain value is not a mismatch. A missing application returns NOT_FOUND."
       }
     },
     {
@@ -247,7 +247,30 @@
         "method": "GET",
         "header": [],
         "url": "{{baseUrl}}/approvals",
-        "description": "Mismatch cases and the five admin votes. Super Admin does not vote."
+        "description": "The active mismatch version for each application, including version, votes, and the superseded versions in versions[]. Only the latest version is waiting for the five admins. Super Admin does not vote."
+      }
+    },
+    {
+      "name": "Mismatch version audit",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/approvals/audit",
+        "description": "Audit trail for every application. applications[].active is the version in the queue. applications[].audit lists superseded versions with their TDR values, votes, and history. Previous approvals are not reused."
+      }
+    },
+    {
+      "name": "Mismatch version audit for one application",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/approvals/audit?applicationId={{applicationId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["approvals", "audit"],
+          "query": [{"key": "applicationId", "value": "{{applicationId}}", "description": "application_id is also accepted."}]
+        },
+        "description": "Same audit for one application. 404 when that application has no stored mismatch version. Sign in with any scheduler account."
       }
     },
     {
@@ -257,7 +280,7 @@
         "header": [{"key": "Content-Type", "value": "application/json"}],
         "body": {"mode": "raw", "raw": "{\n  \"applicationId\": \"{{applicationId}}\",\n  \"decision\": \"ACCEPT\",\n  \"reason\": \"\",\n  \"document\": null\n}"},
         "url": "{{baseUrl}}/approvals/decision",
-        "description": "Sign in as admin1 to admin5. decision is ACCEPT or REJECT. REJECT needs a reason. document is optional: { fileName, contentType, data } where data is base64. Leave it null to approve without a file. The fifth ACCEPT commits the correction, then calls UpdateMisMatchStatus with flag false. A file over 5 MB, an empty file, or bad base64 is rejected. The vote itself is unchanged."
+        "description": "Sign in as admin1 to admin5. decision is ACCEPT or REJECT. REJECT needs a reason. document is optional: { fileName, contentType, data } where data is base64. Leave it null to approve without a file. The fifth ACCEPT reads TDR again. If that value still matches the approved version, the correction is committed. If TDR changed, the commit stops, this version moves to GET /approvals/audit, and a new version starts at 0 of 5. A file over 5 MB, an empty file, or bad base64 is rejected."
       }
     },
     {

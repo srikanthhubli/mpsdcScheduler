@@ -881,6 +881,21 @@ def make_handler(app: SchedulerApp):
                     "callbacksPending": len(app.store.callbacks()),
                 })
                 return
+            if parsed.path == "/approvals/audit":
+                from schedulermp.approval import approval_audit
+
+                application_id = query.get("applicationId") or query.get("application_id") or ""
+                cases = app.store.cases()
+                if application_id:
+                    case = cases.get(application_id)
+                    if not case:
+                        self._json(404, {"status": "NOT_FOUND", "message": "No mismatch version is stored for that application"})
+                        return
+                    selected = [approval_audit(case)]
+                else:
+                    selected = [approval_audit(case) for case in cases.values() if isinstance(case, dict)]
+                self._json(200, {"status": "SUCCESS", "count": len(selected), "applications": selected})
+                return
             if parsed.path == "/accounts":
                 from schedulermp.approval import public_accounts
 

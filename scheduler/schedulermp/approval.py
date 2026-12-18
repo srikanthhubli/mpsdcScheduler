@@ -45,6 +45,54 @@ def authenticate(username: str, password: str, operator_user: str, operator_pass
     return None
 
 
+def approval_audit(case: dict) -> dict:
+    """Active mismatch version plus every superseded version and its votes."""
+    versions = []
+    for item in case.get("versions") or []:
+        if not isinstance(item, dict):
+            continue
+        versions.append(_public_version(item, superseded=True))
+    active = _public_version(case, superseded=False)
+    return {
+        "applicationId": case.get("applicationId") or "",
+        "activeVersion": int(case.get("version") or 1),
+        "activeStatus": case.get("status") or "",
+        "active": active,
+        "audit": versions,
+    }
+
+
+def _public_version(case: dict, superseded: bool) -> dict:
+    votes = {}
+    for name, vote in (case.get("votes") or {}).items():
+        if not isinstance(vote, dict):
+            votes[str(name)] = {"decision": str(vote or "")}
+            continue
+        shown = {
+            "decision": vote.get("decision") or "",
+            "reason": vote.get("reason") or "",
+            "at": vote.get("at") or "",
+        }
+        document = public_document(vote.get("document"))
+        if document:
+            shown["document"] = document
+        votes[str(name)] = shown
+    row = {
+        "version": int(case.get("version") or 1),
+        "status": "SUPERSEDED" if superseded else (case.get("status") or ""),
+        "openedAt": case.get("openedAt") or "",
+        "updatedAt": case.get("updatedAt") or "",
+        "message": case.get("message") or case.get("reason") or "",
+        "mismatches": list(case.get("mismatches") or []),
+        "votes": votes,
+        "history": list(case.get("history") or []),
+    }
+    if superseded:
+        row["supersededAt"] = case.get("supersededAt") or ""
+        row["reason"] = case.get("reason") or ""
+    return row
+
+
 def callback_rows(application_id: str, mismatches: list, committed: bool) -> list[dict]:
     from schedulermp.callback import mismatch_body
 
