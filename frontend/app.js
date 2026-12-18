@@ -962,7 +962,7 @@ function renderApprovals() {
   main.innerHTML = `
     <section class="panel">
       <h2>Mismatch approvals</h2>
-      <p class="muted">All five admin users must accept before the correction is written to the blockchain. The Super Admin can monitor every vote and can reopen, return, or close a rejected case. That account cannot accept or reject.</p>
+      <p class="muted">All five admin users must accept the latest TDR snapshot before it is written to the blockchain. A later TDR change starts a new version at 0 of 5. Earlier versions stay in the audit trail with their own approvals. The Super Admin can monitor every vote and can reopen, return, or close a rejected case. That account cannot accept or reject.</p>
       ${rows.length ? `<div class="table-wrap"><table>
         <thead><tr><th>Application</th><th>Status</th><th>Votes</th><th>Mismatches</th><th></th></tr></thead>
         <tbody>${rows.map(approvalRow).join("")}</tbody>
@@ -1005,11 +1005,22 @@ function approvalRow(item) {
     : "";
   return `<tr>
     <td>${escapeHtml(item.applicationId)}</td>
-    <td>${pill(item.status)}</td>
+    <td>v${escapeHtml(item.version || 1)} ${pill(item.status)}</td>
     <td>${voteText}</td>
     <td>${fields}</td>
     <td>${approvalActions(item)}</td>
-  </tr>${reason}${written}`;
+  </tr>${reason}${written}${versionTrail(item)}`;
+}
+
+function versionTrail(item) {
+  const archived = item.versions || [];
+  if (!archived.length) return "";
+  const lines = archived.map((version) => {
+    const values = (version.mismatches || []).map((row) => `${row.field}: TDR ${row.tdrDatabaseValue}`).join(", ");
+    const votes = Object.values(version.votes || {}).filter((vote) => vote && vote.decision === "ACCEPT").length;
+    return escapeHtml(`Version ${version.version} superseded. ${values}. ${votes} of 5 approvals stay with this version.`);
+  }).join("<br>");
+  return `<tr><td colspan="5">Audit trail. The queue shows version ${escapeHtml(item.version || 1)} only.<br>${lines}</td></tr>`;
 }
 
 function mismatchLine(row) {

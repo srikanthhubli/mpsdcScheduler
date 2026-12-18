@@ -79,33 +79,186 @@ def _signature(mismatches: list) -> str:
 
 
 def open_case(existing: dict | None, verification: dict, checked_at: str) -> tuple[dict | None, list[dict]]:
-    """Return the case to save, and callback bodies to send for a newly opened mismatch."""
+    """Return the case to save, and callback bodies to send for a newly opened mismatch.
+
+    The active queue holds one version. The same TDR snapshot does not open another version.
+    A different TDR snapshot replaces the active version and keeps the old votes in the audit trail.
+    """
     if verification.get("status") != "MISMATCH":
         return existing, []
     application_id = verification.get("applicationId") or ""
     mismatches = verification.get("mismatches") or []
     signature = _signature(mismatches)
-    if existing and existing.get("status") == "PENDING" and existing.get("signature") == signature:
-        return existing, []
     if existing and existing.get("status") == "REJECTED":
         return existing, []
-    cycle = (existing or {}).get("cycle", 0) + 1
-    history = list((existing or {}).get("history") or [])
-    history.append({"at": checked_at, "action": "OPENED", "by": "scheduler", "cycle": cycle})
-    case = {
+    if existing and existing.get("status") == "COMMITTING":
+        return existing, []
+    if existing and existing.get("signature") == signature:
+        return existing, []
+    if existing and existing.get("signature") and existing.get("status") in {"PENDING", "READY", "COMMITTED", "CLOSED", "CORRECTION", "COMMIT_FAILED"}:
+        reason = "TDR data changed before five admin approvals were completed"
+        return _replace_version(existing, verification, checked_at, reason)
+    return _fresh_case(application_id, mismatches, verification.get("message") or "", checked_at, existing), callback_rows(application_id, mismatches, False)
+
+
+def revalidate_before_commit(case: dict, latest: dict, at: str) -> tuple[dict, str, list[dict]]:
+    """Compare the approved TDR snapshot with the latest TDR read.
+
+    Returns the case, "commit" when the snapshot still matches, "superseded" when TDR
+    changed, or "blocked" when the latest TDR data could not be read.
+    """
+    changed = _snapshot_changed(case.get("mismatches") or [], latest)
+    if changed is None:
+        return case, "blocked", []
+    differs, rows = changed
+    if not differs:
+        return case, "commit", []
+    verification = {
+        "status": "MISMATCH",
+        "applicationId": case.get("applicationId") or "",
+        "message": "TDR data changed after this version was approved.",
+        "mismatches": rows,
+    }
+    updated, callbacks = _replace_version(
+        case,
+        verification,
+        at,
+        "TDR data changed after approval and before the blockchain commit",
+    )
+    live = [row for row in rows if not _same(row.get("tdrDatabaseValue"), row.get("blockchainValue"))]
+    return updated, "superseded", callbacks if live else []
+
+
+def _fresh_case(application_id: str, mismatches: list, message: str, checked_at: str, existing: dict | None) -> dict:
+    cycle = int((existing or {}).get("cycle") or 0) + 1
+    history = [{"at": checked_at, "action": "OPENED", "by": "scheduler", "cycle": cycle, "version": 1}]
+    return {
         "applicationId": application_id,
         "status": "PENDING",
         "cycle": cycle,
-        "signature": signature,
+        "version": 1,
+        "signature": _signature(mismatches),
         "mismatches": mismatches,
-        "message": verification.get("message") or "",
+        "message": message,
         "votes": {},
         "history": history,
+        "versions": [],
         "openedAt": checked_at,
         "updatedAt": checked_at,
         "commitError": "",
     }
-    return case, callback_rows(application_id, mismatches, False)
+
+
+def _replace_version(existing: dict, verification: dict, checked_at: str, reason: str) -> tuple[dict, list[dict]]:
+    mismatches = verification.get("mismatches") or []
+    archived = {
+        "version": int(existing.get("version") or 1),
+        "status": "SUPERSEDED",
+        "signature": existing.get("signature") or "",
+        "mismatches": existing.get("mismatches") or [],
+        "votes": existing.get("votes") or {},
+        "history": list(existing.get("history") or []),
+        "openedAt": existing.get("openedAt") or "",
+        "supersededAt": checked_at,
+        "reason": reason,
+    }
+    version = archived["version"] + 1
+    cycle = int(existing.get("cycle") or 1) + 1
+    note = _value_note(archived["mismatches"], mismatches)
+    history = [{
+        "at": checked_at,
+        "action": "SUPERSEDED",
+        "by": "scheduler",
+        "cycle": cycle,
+        "version": archived["version"],
+        "reason": f"{reason}. {note}",
+    }, {
+        "at": checked_at,
+        "action": "OPENED",
+        "by": "scheduler",
+        "cycle": cycle,
+        "version": version,
+    }]
+    case = {
+        "applicationId": existing.get("applicationId") or verification.get("applicationId") or "",
+        "status": "PENDING",
+        "cycle": cycle,
+        "version": version,
+        "signature": _signature(mismatches),
+        "mismatches": mismatches,
+        "message": note,
+        "votes": {},
+        "history": history,
+        "versions": list(existing.get("versions") or []) + [archived],
+        "openedAt": checked_at,
+        "updatedAt": checked_at,
+        "commitError": "",
+    }
+    return case, callback_rows(case["applicationId"], mismatches, False)
+
+
+def merge_detected(existing: dict, detected: list) -> list | None:
+    """Updated snapshot when a partial check sees a new TDR value. None when nothing changed."""
+    if existing.get("status") not in {"PENDING", "READY"}:
+        return None
+    current = {_field_key(row): dict(row) for row in existing.get("mismatches") or []}
+    changed = False
+    for row in detected:
+        key = _field_key(row)
+        previous = current.get(key)
+        if previous is None or not _same(previous.get("tdrDatabaseValue"), row.get("tdrDatabaseValue")):
+            changed = True
+            current[key] = dict(row)
+    if not changed:
+        return None
+    return list(current.values())
+
+
+def _snapshot_changed(approved: list, latest: dict) -> tuple[bool, list] | None:
+    """None when the latest TDR read cannot be compared. Otherwise whether its values differ."""
+    status = latest.get("status")
+    latest_rows = latest.get("mismatches") or []
+    if status == "MATCH":
+        shifted = []
+        for row in approved:
+            if _same(row.get("tdrDatabaseValue"), row.get("blockchainValue")):
+                continue
+            shifted.append({
+                **row,
+                "previousTdrValue": row.get("tdrDatabaseValue"),
+                "tdrDatabaseValue": row.get("blockchainValue"),
+            })
+        return bool(shifted), shifted
+    if status != "MISMATCH":
+        return None
+    approved_map = {_field_key(row): row.get("tdrDatabaseValue") for row in approved}
+    latest_map = {_field_key(row): row.get("tdrDatabaseValue") for row in latest_rows}
+    if set(approved_map) != set(latest_map):
+        return True, latest_rows
+    for key, value in approved_map.items():
+        if not _same(value, latest_map[key]):
+            return True, latest_rows
+    return False, latest_rows
+
+
+def _field_key(row: dict) -> tuple:
+    return (
+        str(row.get("stage") or ""),
+        str(row.get("field") or ""),
+        str(row.get("ownerId") or ""),
+        str(row.get("certificateNo") or ""),
+    )
+
+
+def _same(left, right) -> bool:
+    return str(left if left is not None else "").strip() == str(right if right is not None else "").strip()
+
+
+def _value_note(previous: list, latest: list) -> str:
+    def shown(rows: list) -> str:
+        parts = [f"{row.get('field')}={row.get('tdrDatabaseValue')}" for row in rows]
+        return ", ".join(parts) or "none"
+    return f"Previous detected TDR value {shown(previous)}. Latest TDR value {shown(latest)}."
 
 
 def decide(case: dict, username: str, role: str, decision: str, reason: str, at: str, approvers: list[str] | None = None) -> dict:

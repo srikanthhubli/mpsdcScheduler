@@ -152,6 +152,7 @@ def run_phase1(tdr, chain, store, certificate_no: str = "", limit: int = 0, conc
         if control:
             control.begin(number, index)
         record = verify_certificate(tdr, chain, number)
+        record["certificate_no"] = number
         store.save_verification(number, record)
         status = record["status"]
         message = record.get("message") or ""
@@ -244,6 +245,52 @@ PHASE1_STAGES = {
     "Owner": "OWNER_DETAIL",
     "Generating area": "GENERATING_AREA",
 }
+
+
+def phase1_case_results(results: list) -> list[dict]:
+    """Verification-shaped results so phase 1 uses the same mismatch versions as /verify."""
+    grouped: dict[str, list] = {}
+    order: list[str] = []
+    for result in results or []:
+        application_id = result.get("application_id") or ""
+        if not application_id or result.get("status") in {"API_FAILURE", "NOT_FOUND"}:
+            continue
+        if application_id not in grouped:
+            order.append(application_id)
+            grouped[application_id] = []
+        if result.get("status") != "MISMATCH":
+            continue
+        certificate = result.get("certificate_no") or ""
+        for item in result.get("records") or []:
+            if item.get("status") != "MISMATCH":
+                continue
+            stage = PHASE1_STAGES.get(item.get("kind") or "", "DRC_UPLOAD")
+            owner = item.get("owner_id") or ""
+            for diff in item.get("diffs") or []:
+                row = {
+                    "stage": stage,
+                    "field": diff.get("field") or "",
+                    "blockchainValue": diff.get("blockchain"),
+                    "tdrDatabaseValue": diff.get("tdr"),
+                }
+                if owner:
+                    row["ownerId"] = str(owner)
+                if certificate:
+                    row["certificateNo"] = certificate
+                grouped[application_id].append(row)
+    built = []
+    for application_id in order:
+        rows = grouped[application_id]
+        if rows:
+            built.append({
+                "status": "MISMATCH",
+                "applicationId": application_id,
+                "message": "Blockchain data mismatch detected.",
+                "mismatches": rows,
+            })
+        else:
+            built.append({"status": "MATCH", "applicationId": application_id, "mismatches": []})
+    return built
 
 
 def phase1_callback_rows(results: list) -> list[dict]:

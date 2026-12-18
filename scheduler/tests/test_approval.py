@@ -144,6 +144,58 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(password["newValue"], "(updated)")
         self.assertNotIn("secret-value", str(history))
 
+    def test_a_changed_tdr_value_starts_a_new_version_and_keeps_the_old_votes(self):
+        from schedulermp.approval import merge_detected, revalidate_before_commit
+
+        first, _rows = open_case(None, _value("200", "100"), "2026-12-17T00:00:00Z")
+        self.assertEqual(first["version"], 1)
+        first = decide(first, "admin1", "admin", "ACCEPT", "", "2026-12-17T00:00:01Z")
+        again, more = open_case(first, _value("200", "100"), "2026-12-17T00:00:02Z")
+        self.assertIs(again, first)
+        self.assertEqual(more, [])
+        second, _rows = open_case(first, _value("300", "100"), "2026-12-17T00:00:03Z")
+        self.assertEqual(second["version"], 2)
+        self.assertEqual(second["votes"], {})
+        self.assertEqual(second["status"], "PENDING")
+        self.assertEqual(second["versions"][0]["status"], "SUPERSEDED")
+        self.assertEqual(second["versions"][0]["votes"]["admin1"]["decision"], "ACCEPT")
+        self.assertIn("300", second["message"])
+        third, _rows = open_case(second, _value("400", "100"), "2026-12-17T00:00:04Z")
+        self.assertEqual(third["version"], 3)
+        self.assertEqual([item["version"] for item in third["versions"]], [1, 2])
+        self.assertEqual(third["versions"][0]["mismatches"][0]["tdrDatabaseValue"], "200")
+        matched, action, callbacks = revalidate_before_commit(third, _value("400", "100"), "2026-12-17T00:00:05Z")
+        self.assertEqual(action, "commit")
+        self.assertEqual(callbacks, [])
+        self.assertEqual(matched["version"], 3)
+        corrected, action, callbacks = revalidate_before_commit(first, {"status": "MATCH", "mismatches": []}, "2026-12-17T00:00:06Z")
+        self.assertEqual(action, "superseded")
+        self.assertEqual(callbacks, [])
+        self.assertEqual(corrected["version"], 2)
+        self.assertEqual(corrected["votes"], {})
+        self.assertEqual(corrected["mismatches"][0]["tdrDatabaseValue"], "100")
+        self.assertEqual(corrected["mismatches"][0]["previousTdrValue"], "200")
+        self.assertEqual(corrected["versions"][0]["votes"]["admin1"]["decision"], "ACCEPT")
+        blocked, action, _callbacks = revalidate_before_commit(third, {"status": "API_FAILURE"}, "2026-12-17T00:00:07Z")
+        self.assertEqual(action, "blocked")
+        self.assertEqual(blocked["version"], 3)
+        unchanged = open_case(None, {"status": "MATCH", "applicationId": "TDR1", "mismatches": []}, "2026-12-17T00:00:08Z")
+        self.assertEqual(unchanged, (None, []))
+        merged = merge_detected(third, _value("450", "100")["mismatches"])
+        self.assertEqual(merged[0]["tdrDatabaseValue"], "450")
+        self.assertIsNone(merge_detected(third, _value("400", "100")["mismatches"]))
+
+
+def _value(tdr: str, chain: str) -> dict:
+    return {
+        "status": "MISMATCH",
+        "applicationId": "TDR1",
+        "message": "differs",
+        "mismatches": [
+            {"stage": "DRC_UPLOAD", "field": "actual_tdr", "ownerId": "405", "blockchainValue": chain, "tdrDatabaseValue": tdr}
+        ],
+    }
+
 
 if __name__ == "__main__":
     unittest.main()

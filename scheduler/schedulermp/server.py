@@ -317,9 +317,12 @@ class SchedulerApp:
         return result
 
     def _phase1_callbacks(self, result: dict) -> None:
-        from schedulermp.phase1 import phase1_callback_rows
+        from schedulermp.phase1 import phase1_callback_rows, phase1_case_results
 
-        self._send_callbacks(phase1_callback_rows(result.get("results") or []))
+        results = result.get("results") or []
+        for verification in phase1_case_results(results):
+            self.record_observed(verification)
+        self._send_callbacks(phase1_callback_rows(results))
 
     def verify(self, application_id: str) -> dict:
         from schedulermp.verify import verify_application
@@ -330,8 +333,21 @@ class SchedulerApp:
             self.record_mismatch(result)
         return result
 
-    def record_mismatch(self, result: dict) -> dict | None:
-        from schedulermp.approval import deliver, open_case
+    def record_observed(self, result: dict) -> dict | None:
+        """Phase 1 sees one certificate. Fold a changed TDR value into the active version."""
+        from schedulermp.approval import merge_detected
+
+        application_id = result.get("applicationId") or ""
+        existing = self.store.cases().get(application_id) if application_id else None
+        if existing and existing.get("signature"):
+            merged = merge_detected(existing, result.get("mismatches") or [])
+            if not merged:
+                return existing
+            result = {**result, "status": "MISMATCH", "mismatches": merged}
+        return self.record_mismatch(result, notify=False)
+
+    def record_mismatch(self, result: dict, notify: bool = True) -> dict | None:
+        from schedulermp.approval import open_case
         from schedulermp.store import utc_now
 
         application_id = result.get("applicationId") or ""
@@ -342,7 +358,8 @@ class SchedulerApp:
         if case is None or case is existing:
             return case
         self.store.save_case(application_id, case)
-        self._send_callbacks(rows)
+        if notify:
+            self._send_callbacks(rows)
         return case
 
     def _send_callbacks(self, rows: list) -> None:
@@ -474,6 +491,35 @@ class SchedulerApp:
 
         case = self.store.cases().get(application_id)
         if not case or case.get("status") != "READY":
+            return
+        try:
+            from schedulermp.verify import verify_application
+
+            latest = verify_application(self.sync, application_id)
+        except Exception as exc:
+            log.exception("approved correction %s could not re-read TDR", application_id)
+            case["status"] = "COMMIT_FAILED"
+            case["commitError"] = f"Could not read the latest TDR data before commit: {exc}"
+            case["updatedAt"] = utc_now()
+            self.store.save_case(application_id, case)
+            return
+        from schedulermp.approval import revalidate_before_commit
+
+        updated, action, callbacks = revalidate_before_commit(case, latest, utc_now())
+        if action == "blocked":
+            case["status"] = "COMMIT_FAILED"
+            case["commitError"] = "Could not read the latest TDR data before commit."
+            case["updatedAt"] = utc_now()
+            self.store.save_case(application_id, case)
+            return
+        if action == "superseded":
+            self.store.save_case(application_id, updated)
+            self._send_callbacks(callbacks)
+            log.info(
+                "approved correction %s stopped: version %s replaced the approved snapshot",
+                application_id,
+                updated.get("version"),
+            )
             return
         case = {**case, "status": "COMMITTING", "updatedAt": utc_now()}
         self.store.save_case(application_id, case)
