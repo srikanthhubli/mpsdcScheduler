@@ -359,7 +359,7 @@ class SchedulerApp:
             return case
         self.store.save_case(application_id, case)
         if notify:
-            self._send_callbacks(rows)
+            threading.Thread(target=self._send_callbacks, args=(rows,), name="mismatch-callback", daemon=True).start()
         return case
 
     def _send_callbacks(self, rows: list) -> None:

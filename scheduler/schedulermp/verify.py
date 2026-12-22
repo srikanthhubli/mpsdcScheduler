@@ -31,21 +31,33 @@ def verify_application(service: SyncService, application_id: str) -> dict:
         return _done(False, "", "FAILED", "applicationId is required", [])
     log.info("verify %s loading TDR", application_id)
     try:
-        bundle = service.load_bundle(application_id, [], [], scan_certs=True)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            bundle_future = pool.submit(service.load_bundle, application_id, [], [], False)
+            chain_future = pool.submit(
+                service.chain.get,
+                "/Agency/GetApplicationDetails",
+                {"applicationid": application_id},
+            )
+            bundle = bundle_future.result()
+            chain_status, chain_body = chain_future.result()
     except Exception as exc:
         log.warning("verify %s could not read TDR: %s", application_id, exc)
         return _done(False, application_id, "FAILED", str(exc), [])
     if not bundle.generating:
         log.info("verify %s NOT_FOUND: no generating area", application_id)
         return _done(False, application_id, "NOT_FOUND", "TDR has no generating area for this application.", [])
+    if not bundle.drcs:
+        certificates = _chain_certificates(chain_body)
+        if certificates:
+            log.info("verify %s loading %s certificate(s) named on the blockchain", application_id, len(certificates))
+            service.fill_certificates(bundle, certificates)
+        if not bundle.drcs:
+            log.info("verify %s still has no DRC rows, scanning the certificate index", application_id)
+            bundle = service.load_bundle(application_id, [], [], True)
     log.info("verify %s loaded %s owner(s), %s DRC(s)", application_id, len(bundle.owners), len(bundle.drcs))
 
     mismatches: list[dict] = []
     log.info("verify %s comparing generating area", application_id)
-    chain_status, chain_body = service.chain.get(
-        "/Agency/GetApplicationDetails",
-        {"applicationid": application_id},
-    )
     if is_missing(chain_status, chain_body):
         log.info("verify %s NOT_FOUND: application is not on the blockchain", application_id)
         return _done(True, application_id, "NOT_FOUND", "Application is not on the blockchain.", [])
@@ -145,6 +157,24 @@ def _text(value) -> str:
 
 def _certificate(row: dict) -> str:
     return _text(row.get("drc_certificate_no") or row.get("certificate_no") or row.get("certificateNumber"))
+
+
+def _chain_certificates(body: dict) -> list[str]:
+    found = []
+
+    def walk(item) -> None:
+        if isinstance(item, dict):
+            number = _certificate(item)
+            if number and number not in found:
+                found.append(number)
+            for value in item.values():
+                walk(value)
+        elif isinstance(item, list):
+            for value in item:
+                walk(value)
+
+    walk(body)
+    return found
 
 
 def _owner(row: dict) -> str:

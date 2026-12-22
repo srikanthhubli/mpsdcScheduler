@@ -58,6 +58,19 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(result["status"], "NOT_FOUND")
         self.assertNotIn("mismatches", result)
 
+    def test_chain_certificate_numbers_are_read_from_the_application(self):
+        from schedulermp.verify import _chain_certificates
+
+        found = _chain_certificates({
+            "data": {
+                "owners": [
+                    {"ownerID": "401", "drc_upload": [{"certificateNumber": "DRC/Indore/2026/00113"}]},
+                    {"owner_id": "402", "certificate_no": "DRC/Indore/2026/00114"},
+                ]
+            }
+        })
+        self.assertEqual(found, ["DRC/Indore/2026/00113", "DRC/Indore/2026/00114"])
+
     def test_same_certificate_is_compared_by_flag(self):
         class Detail(FakeTdr):
             def application_detail(self, application_id):

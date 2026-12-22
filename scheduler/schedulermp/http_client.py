@@ -159,15 +159,16 @@ class HttpClient:
         while True:
             log.info("%s %s %s waiting, timeout %ss", self.name, method, target, self.timeout)
             gap_ms = _gap_ms()
-            dns_ms, dns_error = _dns_ms(url)
-            if dns_error:
-                log.warning("%s %s %s DNS %sms: %s", self.name, method, target, dns_ms, dns_error)
+            dns_probe = _DnsProbe(url)
             call_started = time.monotonic()
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl) as resp:
                     raw = resp.read().decode("utf-8")
                     elapsed = int((time.monotonic() - call_started) * 1000)
+                    dns_ms, dns_error = dns_probe.result()
+                    if dns_error:
+                        log.warning("%s %s %s DNS %sms: %s", self.name, method, target, dns_ms, dns_error)
                     _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(resp.status), dns_error)
                     if not raw:
                         log.info("%s %s %s %s %sms", self.name, method, target, resp.status, elapsed)
@@ -196,11 +197,13 @@ class HttpClient:
                 if retryable and not expected and attempt < retries:
                     attempt += 1
                     elapsed = int((time.monotonic() - call_started) * 1000)
+                    dns_ms, dns_error = dns_probe.result()
                     _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(exc.code), f"retry {attempt}: {detail}")
                     log.info("%s %s %s HTTP %s, retry %s: %s", self.name, method, target, exc.code, attempt, detail)
                     time.sleep(min(2 ** attempt, 8))
                     continue
                 elapsed = int((time.monotonic() - call_started) * 1000)
+                dns_ms, dns_error = dns_probe.result()
                 _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(exc.code), detail)
                 if expected:
                     log.debug("%s %s %s HTTP %s: %s", self.name, method, target, exc.code, detail)
@@ -209,6 +212,7 @@ class HttpClient:
                 raise ApiError(exc.code, f"{self.name} HTTP {exc.code}: {detail}", parsed, retryable) from exc
             except urllib.error.URLError as exc:
                 elapsed = int((time.monotonic() - call_started) * 1000)
+                dns_ms, dns_error = dns_probe.result()
                 fail = "DNS" if dns_error else _fail_status(exc.reason)
                 _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, fail, str(exc.reason))
                 if attempt < retries:
@@ -221,6 +225,7 @@ class HttpClient:
             except (TimeoutError, ConnectionError, OSError) as exc:
                 # A reset while reading the status line is not an HTTPError or URLError.
                 elapsed = int((time.monotonic() - call_started) * 1000)
+                dns_ms, dns_error = dns_probe.result()
                 fail = "DNS" if dns_error else _fail_status(exc)
                 _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, fail, str(exc))
                 if attempt < retries:
@@ -232,30 +237,40 @@ class HttpClient:
                 raise ApiError(0, f"{self.name} connection failed: {exc}", None, True) from exc
 
 
-def _dns_ms(url: str) -> tuple[int, str]:
-    """Time a name lookup. The addresses are not used to open the connection."""
-    parsed = urllib.parse.urlsplit(url)
-    host = parsed.hostname or ""
-    if not host:
-        return 0, ""
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    result: dict[str, Any] = {}
+class _DnsProbe:
+    """Time a name lookup beside the HTTP call. The addresses are not used to connect."""
 
-    def lookup() -> None:
+    def __init__(self, url: str):
+        self._url = url
+        self._started = time.monotonic()
+        self._result: dict[str, Any] = {}
+        self._worker = threading.Thread(target=self._lookup, name="dns-probe", daemon=True)
+        self._worker.start()
+
+    def _lookup(self) -> None:
+        parsed = urllib.parse.urlsplit(self._url)
+        host = parsed.hostname or ""
+        if not host:
+            self._result["error"] = ""
+            return
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
         try:
             socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            result["error"] = ""
+            self._result["error"] = ""
         except OSError as exc:
-            result["error"] = str(exc)
+            self._result["error"] = str(exc)
 
-    started = time.monotonic()
-    worker = threading.Thread(target=lookup, name="dns-probe", daemon=True)
-    worker.start()
-    worker.join(_DNS_PROBE_SEC)
-    elapsed = int((time.monotonic() - started) * 1000)
-    if worker.is_alive():
-        return elapsed, "DNS lookup timed out"
-    return elapsed, str(result.get("error") or "")
+    def result(self) -> tuple[int, str]:
+        self._worker.join(_DNS_PROBE_SEC)
+        elapsed = int((time.monotonic() - self._started) * 1000)
+        if self._worker.is_alive():
+            return elapsed, "DNS lookup timed out"
+        return elapsed, str(self._result.get("error") or "")
+
+
+def _dns_ms(url: str) -> tuple[int, str]:
+    """Time a name lookup. The addresses are not used to open the connection."""
+    return _DnsProbe(url).result()
 
 
 def _fail_status(reason: Any) -> str:

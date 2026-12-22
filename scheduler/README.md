@@ -80,7 +80,7 @@ python3 -m unittest tests.test_sync
 
 `DRY_RUN=true` builds bodies and does not POST them. The full screen checks are in `../TESTING.md`.
 
-Each TDR and blockchain call is also written as one row in `data/logs/scheduler-YYYY-MM-DD-calls.log`. `dns_ms` is the name lookup before the call. `call_ms` is the HTTP time after that lookup. `gap_ms` is the wait since the previous call finished. A DNS failure shows status `DNS`. `./tdrctl logs --calls` prints that table.
+Each TDR and blockchain call is also written as one row in `data/logs/scheduler-YYYY-MM-DD-calls.log`. `dns_ms` is the name lookup, timed beside the HTTP call. `call_ms` is the HTTP time. `gap_ms` is the wait since the previous call finished. A DNS failure shows status `DNS`. `./tdrctl logs --calls` prints that table. `POST /verify` reads TDR and the blockchain application together, then returns the compare result while mismatch callbacks continue in the background.
 
 Postman: `postman/TDR-Scheduler.postman_collection.json`.
 

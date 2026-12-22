@@ -109,19 +109,18 @@ class SyncService:
             for payload in (generating.result(), application.result()):
                 if payload is not None:
                     bundle.absorb(payload)
-        for owner_id in owner_ids:
-            self._safe_absorb(bundle, f"owner {owner_id}", lambda owner_id=owner_id: self.tdr.owner_by_id(owner_id))
-        for certificate_no in certificate_nos:
-            self._safe_absorb(
-                bundle,
-                f"certificate {certificate_no}",
-                lambda certificate_no=certificate_no: self.tdr.drc_by_certificate(certificate_no),
-            )
-            self._safe_absorb(
-                bundle,
-                f"owner certificate {certificate_no}",
-                lambda certificate_no=certificate_no: self.tdr.owner_by_certificate(certificate_no),
-            )
+        self._absorb_many(
+            bundle,
+            [(f"owner {owner_id}", lambda owner_id=owner_id: self.tdr.owner_by_id(owner_id)) for owner_id in owner_ids if owner_id],
+        )
+        known_certs = list(certificate_nos) or ([] if bundle.drcs else _certificate_numbers(bundle))
+        jobs = []
+        for certificate_no in known_certs:
+            if not certificate_no:
+                continue
+            jobs.append((f"certificate {certificate_no}", lambda certificate_no=certificate_no: self.tdr.drc_by_certificate(certificate_no)))
+            jobs.append((f"owner certificate {certificate_no}", lambda certificate_no=certificate_no: self.tdr.owner_by_certificate(certificate_no)))
+        self._absorb_many(bundle, jobs)
         if scan_certs and not bundle.drcs:
             log.info("application %s has no DRC rows, scanning the certificate index", application_id)
             for payload in self.certificate_index().values():
@@ -129,6 +128,27 @@ class SyncService:
                     bundle.absorb(payload)
         bundle.application_id = bundle.resolved_application_id() or application_id
         return bundle
+
+    def fill_certificates(self, bundle: Bundle, certificate_nos: list[str]) -> Bundle:
+        jobs = []
+        for certificate_no in certificate_nos:
+            if not certificate_no:
+                continue
+            jobs.append((f"certificate {certificate_no}", lambda certificate_no=certificate_no: self.tdr.drc_by_certificate(certificate_no)))
+            jobs.append((f"owner certificate {certificate_no}", lambda certificate_no=certificate_no: self.tdr.owner_by_certificate(certificate_no)))
+        self._absorb_many(bundle, jobs)
+        return bundle
+
+    def _absorb_many(self, bundle: Bundle, jobs: list) -> None:
+        if not jobs:
+            return
+        workers = max(1, min(8, len(jobs)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(self._fetch, label, bundle.application_id, fetch) for label, fetch in jobs]
+            for future in futures:
+                payload = future.result()
+                if payload is not None:
+                    bundle.absorb(payload)
 
     def _fetch(self, label: str, application_id: str, fetch):
         log.info("loading %s for %s", label, application_id)
@@ -813,6 +833,15 @@ def _stage(status: str, message: str, **extra) -> dict:
     if "tx" in record:
         record["tx_id"] = record.pop("tx")
     return record
+
+
+def _certificate_numbers(bundle: Bundle) -> list[str]:
+    found = []
+    for row in list(bundle.drcs) + list(bundle.owners):
+        number = _text(row.get("drc_certificate_no") or row.get("certificate_no") or row.get("certificateNumber"))
+        if number and number not in found:
+            found.append(number)
+    return found
 
 
 def _application_ids(payload: dict) -> set[str]:
