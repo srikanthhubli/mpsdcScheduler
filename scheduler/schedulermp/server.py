@@ -389,7 +389,9 @@ class SchedulerApp:
 
         current = self.store.accounts()
         directory = ensure_profiles(directory_or_default(current, self.settings.admin_username, self.settings.admin_password))
-        if not current or len(current.get("admins") or []) != 5:
+        saved_admins = (current or {}).get("admins") or []
+        missing_id = any(isinstance(row, dict) and not str(row.get("id") or "").strip() for row in saved_admins)
+        if not current or len(saved_admins) != 5 or missing_id:
             self.store.save_accounts(directory)
         return directory
 
@@ -897,20 +899,45 @@ def make_handler(app: SchedulerApp):
                 self._json(200, {"status": "SUCCESS", "count": len(selected), "applications": selected})
                 return
             if parsed.path == "/accounts":
-                from schedulermp.approval import public_accounts
+                from schedulermp.approval import admin_counts, public_accounts
 
                 account = self._session()
                 if account.get("role") != "superadmin":
                     raise PermissionError("Only the Super Admin can view accounts")
-                self._json(200, {"accounts": public_accounts(app.login_directory())})
+                directory = app.login_directory()
+                accounts = public_accounts(directory)
+                counts = {row["username"]: row for row in admin_counts(app.store.cases(), directory)}
+                for row in accounts:
+                    extra = counts.get(row.get("username"))
+                    if extra:
+                        row["accepted"] = extra["accepted"]
+                        row["rejected"] = extra["rejected"]
+                        row["pending"] = extra["pending"]
+                self._json(200, {"accounts": accounts})
+                return
+            if parsed.path == "/accounts/actions":
+                from schedulermp.approval import admin_actions
+
+                account = self._session()
+                if account.get("role") != "superadmin":
+                    raise PermissionError("Only the Super Admin can view admin action details")
+                username = str(query.get("username") or query.get("admin") or "").strip()
+                kind = str(query.get("kind") or "").strip().lower()
+                rows = admin_actions(app.store.cases(), app.login_directory(), username, kind)
+                self._json(200, {"status": "SUCCESS", "username": username, "kind": kind, "count": len(rows), "actions": rows})
                 return
             if parsed.path in {"/audit", "/accounts/history"}:
-                from schedulermp.approval import history_entries
+                from schedulermp.approval import admin_aliases, find_admin, history_entries
 
                 account = self._session()
                 if account.get("role") != "superadmin":
                     raise PermissionError("Only the Super Admin can view admin edit history")
-                history = history_entries(app.store.audit(), query.get("admin") or query.get("username") or "")
+                wanted = query.get("admin") or query.get("username") or ""
+                aliases = []
+                match = find_admin(app.login_directory(), wanted) if wanted else None
+                if match:
+                    aliases = admin_aliases(match)
+                history = history_entries(app.store.audit(), wanted, aliases)
                 self._json(200, {"status": "SUCCESS", "count": len(history), "history": history, "audit": history})
                 return
             if parsed.path in {"/accounts/document", "/approvals/document"}:
@@ -1024,7 +1051,7 @@ def make_handler(app: SchedulerApp):
                     self._json(200, app.retry_callbacks())
                     return
                 if parsed.path == "/accounts":
-                    from schedulermp.approval import account_changes, public_accounts, update_login
+                    from schedulermp.approval import account_changes, admin_counts, public_accounts, rekey_admin_cases, update_login
                     from schedulermp.store import utc_now
 
                     account = self._session()
@@ -1034,12 +1061,14 @@ def make_handler(app: SchedulerApp):
                     role = str(body.get("role") or "")
                     current_name = str(body.get("username") or "")
                     before = app.login_directory()
+                    new_name = body.get("name") if "name" in body else None
                     changes = account_changes(
                         before,
                         role,
                         current_name,
                         str(body.get("newUsername") or ""),
                         str(body.get("password") or ""),
+                        None if new_name is None else str(new_name),
                     )
                     directory = update_login(
                         before,
@@ -1047,9 +1076,17 @@ def make_handler(app: SchedulerApp):
                         current_name,
                         str(body.get("newUsername") or ""),
                         str(body.get("password") or ""),
+                        None if new_name is None else str(new_name),
                     )
                     app.store.save_accounts(directory)
                     renamed = str(body.get("newUsername") or body.get("username") or "").strip()
+                    if role.strip().lower() == "admin" and renamed and renamed != current_name.strip():
+                        moved = rekey_admin_cases(app.store.cases(), current_name.strip(), renamed)
+                        for application_id, case in moved.items():
+                            app.store.save_case(application_id, case)
+                        for session in app.sessions.values():
+                            if session.get("username") == current_name.strip() and session.get("role") == "admin":
+                                session["username"] = renamed
                     if changes:
                         app.store.append_audit(
                             {
@@ -1057,14 +1094,22 @@ def make_handler(app: SchedulerApp):
                                 "actor": account.get("username") or "",
                                 "action": "ACCOUNT_UPDATE",
                                 "target": current_name.strip(),
-                                "admin": current_name.strip() if role.strip().lower() == "admin" else "",
+                                "admin": renamed if role.strip().lower() == "admin" else "",
                                 "changes": changes,
                             }
                         )
                     if account.get("username") == str(body.get("username") or "").strip() and renamed:
                         account["username"] = renamed
                     log.info("account updated %s %s", body.get("role"), renamed)
-                    self._json(200, {"status": "SUCCESS", "accounts": public_accounts(directory)})
+                    accounts = public_accounts(directory)
+                    counts = {row["username"]: row for row in admin_counts(app.store.cases(), directory)}
+                    for row in accounts:
+                        extra = counts.get(row.get("username"))
+                        if extra:
+                            row["accepted"] = extra["accepted"]
+                            row["rejected"] = extra["rejected"]
+                            row["pending"] = extra["pending"]
+                    self._json(200, {"status": "SUCCESS", "accounts": accounts})
                     return
                 if parsed.path == "/accounts/profile":
                     account = self._session()

@@ -1,5 +1,5 @@
 const screens = ["overview", "verifications", "jobs", "run", "approvals"];
-const state = { screen: "overview", status: null, verifications: {}, jobs: {}, approvals: [], detail: null, message: "", token: sessionStorage.getItem("tdrToken") || "", role: sessionStorage.getItem("tdrRole") || "", username: sessionStorage.getItem("tdrUser") || "", runs: { phase1: null, phase2: null, phase3: null }, runTimer: 0, seenRuns: {}, jobMode: "all", accounts: [], audit: [], accountError: "", auditError: "", accountsLoaded: false, profileUser: "" };
+const state = { screen: "overview", status: null, verifications: {}, jobs: {}, approvals: [], detail: null, message: "", token: sessionStorage.getItem("tdrToken") || "", role: sessionStorage.getItem("tdrRole") || "", username: sessionStorage.getItem("tdrUser") || "", runs: { phase1: null, phase2: null, phase3: null }, runTimer: 0, seenRuns: {}, jobMode: "all", accounts: [], audit: [], accountError: "", auditError: "", accountsLoaded: false, profileUser: "", actionDetail: null };
 
 const apiBaseInput = document.querySelector("#apiBase");
 const health = document.querySelector("#health");
@@ -757,14 +757,52 @@ function accountEditor() {
   const problem = state.accountError ? `<p class="form-error">${escapeHtml(state.accountError)}</p>` : "";
   return `<section class="panel">
     <h2>User ids and passwords</h2>
-    <p class="muted">Super Admin can change the operator, the five admin users, and the Super Admin login. The new password replaces the saved one.</p>
+    <p class="muted">Super Admin can change the operator, the five admin users, and the Super Admin login. An admin rename keeps the same account id, votes, counts, and history. The new password replaces the saved one.</p>
     ${problem}
     <form id="accountForm" class="grid">
       <label>Account<select name="account">${options || `<option value="">${escapeHtml(empty)}</option>`}</select></label>
+      <label>New name<input name="name" placeholder="Admin display name. Leave blank to keep it." /></label>
       <label>New user id<input name="newUsername" placeholder="Leave blank to keep the current id" /></label>
       <label>New password<input name="password" type="password" required /></label>
       <button type="submit">Save login</button>
     </form>
+  </section>
+  ${adminCounts()}`;
+}
+
+function adminCounts() {
+  const admins = (state.accounts || []).filter((row) => row.role === "admin");
+  const detail = state.actionDetail;
+  const rows = admins.map((row) => `<tr>
+    <td>${escapeHtml(row.id || "")}</td>
+    <td>${escapeHtml(row.name || row.username)}</td>
+    <td>${escapeHtml(row.username)}</td>
+    <td><button type="button" class="count" data-count="accepted" data-user="${escapeAttr(row.username)}">${escapeHtml(row.accepted ?? 0)}</button></td>
+    <td><button type="button" class="count" data-count="rejected" data-user="${escapeAttr(row.username)}">${escapeHtml(row.rejected ?? 0)}</button></td>
+    <td><button type="button" class="count" data-count="pending" data-user="${escapeAttr(row.username)}">${escapeHtml(row.pending ?? 0)}</button></td>
+  </tr>`).join("");
+  const detailRows = ((detail && detail.actions) || []).map((row) => `<tr>
+    <td>${escapeHtml(row.applicationId || "")}</td>
+    <td>${escapeHtml(row.status || "")}</td>
+    <td>${escapeHtml(row.performedBy || "—")}</td>
+    <td>${escapeHtml(row.currentAdmin || "")}</td>
+    <td>${escapeHtml(row.at || "")}</td>
+  </tr>`).join("");
+  const detailBlock = detail
+    ? `<h3>${escapeHtml(detail.username)} · ${escapeHtml(detail.kind)}</h3>
+      ${detailRows ? `<div class="table-wrap"><table>
+        <thead><tr><th>Application ID</th><th>Current status</th><th>Action performer</th><th>Current admin</th><th>Date/time</th></tr></thead>
+        <tbody>${detailRows}</tbody>
+      </table></div>` : `<p class="muted">No applications in this list.</p>`}`
+    : "";
+  return `<section class="panel">
+    <h2>Admin action counts</h2>
+    <p class="muted">Accepted, Rejected, and Pending stay with the same admin account after a name or login change. Click a count to see each application.</p>
+    ${admins.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>Account id</th><th>Name</th><th>User id</th><th>Accepted</th><th>Rejected</th><th>Pending</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>` : `<p class="muted">Admin counts load with the accounts.</p>`}
+    ${detailBlock}
   </section>`;
 }
 
@@ -908,7 +946,8 @@ async function saveAccount(event) {
         role,
         username,
         newUsername: String(form.get("newUsername") || ""),
-        password: String(form.get("password") || "")
+        password: String(form.get("password") || ""),
+        ...(String(form.get("name") || "").trim() ? { name: String(form.get("name") || "").trim() } : {})
       })
     });
     state.accounts = saved.accounts || [];
@@ -989,7 +1028,8 @@ function approvalRow(item) {
   const voteText = (state.approvers || ["admin1", "admin2", "admin3", "admin4", "admin5"]).map((name) => {
     const vote = votes[name];
     const file = vote && vote.document && vote.document.fileName ? ` (${vote.document.fileName})` : "";
-    const label = `${name}: ${vote ? vote.decision : "pending"}${file}`;
+    const performer = vote && vote.performedBy && vote.performedBy !== name ? ` by ${vote.performedBy}` : "";
+    const label = `${name}: ${vote ? vote.decision : "pending"}${performer}${file}`;
     if (state.role === "superadmin" && vote && vote.document) {
       return `${escapeHtml(label)} <button type="button" data-download="approval" data-id="${escapeAttr(item.applicationId)}" data-user="${escapeAttr(name)}">File</button>`;
     }
@@ -1046,6 +1086,18 @@ function approvalActions(item) {
 }
 
 async function onApproval(event) {
+  const countButton = event.target.closest("[data-count]");
+  if (countButton && state.screen === "approvals") {
+    try {
+      const username = countButton.dataset.user || "";
+      const kind = countButton.dataset.count || "";
+      state.actionDetail = await api(`/accounts/actions?username=${encodeURIComponent(username)}&kind=${encodeURIComponent(kind)}`);
+      renderApprovals();
+    } catch (error) {
+      showNotice(explain(error));
+    }
+    return;
+  }
   const download = event.target.closest("[data-download]");
   if (download && state.screen === "approvals") {
     try {

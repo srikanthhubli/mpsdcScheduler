@@ -72,6 +72,7 @@ def _public_version(case: dict, superseded: bool) -> dict:
             "decision": vote.get("decision") or "",
             "reason": vote.get("reason") or "",
             "at": vote.get("at") or "",
+            "performedBy": vote.get("performedBy") or str(name),
         }
         document = public_document(vote.get("document"))
         if document:
@@ -323,7 +324,7 @@ def decide(case: dict, username: str, role: str, decision: str, reason: str, at:
     votes = dict(case.get("votes") or {})
     if username in votes:
         raise ValueError(f"{username} has already decided in this cycle")
-    votes[username] = {"decision": decision, "reason": reason.strip(), "at": at}
+    votes[username] = {"decision": decision, "reason": reason.strip(), "at": at, "performedBy": username}
     history = list(case.get("history") or [])
     history.append({"at": at, "action": decision, "by": username, "reason": reason.strip(), "cycle": case.get("cycle")})
     updated = {**case, "votes": votes, "history": history, "updatedAt": at}
@@ -430,7 +431,20 @@ def ensure_profiles(directory: dict) -> dict:
         for field in PROFILE_FIELDS:
             row.setdefault(field, "")
         row.setdefault("document", None)
+        row.setdefault("previousUsernames", [])
+        if not isinstance(row.get("previousUsernames"), list):
+            row["previousUsernames"] = []
         admins.append(row)
+    used = {str(row.get("id") or "") for row in admins if row.get("id")}
+    for index, row in enumerate(admins, 1):
+        if str(row.get("id") or "").strip():
+            continue
+        candidate = f"admin-{index}"
+        while candidate in used:
+            index += 1
+            candidate = f"admin-{index}"
+        row["id"] = candidate
+        used.add(candidate)
     directory["admins"] = admins
     return directory
 
@@ -461,12 +475,14 @@ def public_accounts(directory: dict) -> list[dict]:
         rows.append(
             {
                 "role": "admin",
+                "id": row.get("id") or "",
                 "username": row["username"],
                 "name": row.get("name") or "",
                 "department": row.get("department") or "",
                 "contactNumber": row.get("contactNumber") or "",
                 "designation": row.get("designation") or "",
                 "email": row.get("email") or "",
+                "previousUsernames": list(row.get("previousUsernames") or []),
                 "document": public_document(row.get("document")),
             }
         )
@@ -556,7 +572,7 @@ def authenticate_directory(directory: dict, username: str, password: str) -> dic
     return None
 
 
-def account_changes(directory: dict, role: str, username: str, new_username: str, password: str) -> dict:
+def account_changes(directory: dict, role: str, username: str, new_username: str, password: str, name: str | None = None) -> dict:
     """Old and new login values for the audit log. The password text is never stored."""
     role = str(role or "").strip().lower()
     current = str(username or "").strip()
@@ -578,18 +594,210 @@ def account_changes(directory: dict, role: str, username: str, new_username: str
         changes["username"] = {"from": current, "to": renamed}
     if secret and secret != str(match.get("password") or ""):
         changes["password"] = {"from": "(hidden)", "to": "(updated)"}
+    if role == "admin" and name is not None and str(name).strip():
+        previous = str(match.get("name") or "")
+        updated_name = str(name).strip()
+        if previous != updated_name:
+            changes["name"] = {"from": previous, "to": updated_name}
     return changes
 
 
-def history_entries(entries: list | None, admin: str = "") -> list[dict]:
+def admin_aliases(row: dict) -> list[str]:
+    names = []
+    current = str((row or {}).get("username") or "").strip()
+    if current:
+        names.append(current)
+    for item in (row or {}).get("previousUsernames") or []:
+        name = str(item or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def find_admin(directory: dict, username: str) -> dict | None:
+    wanted = str(username or "").strip()
+    if not wanted:
+        return None
+    for row in (directory or {}).get("admins") or []:
+        if isinstance(row, dict) and wanted in admin_aliases(row):
+            return row
+    return None
+
+
+def _vote_for(votes: dict, aliases: list[str]) -> tuple[str, dict] | tuple[None, None]:
+    for name in aliases:
+        vote = (votes or {}).get(name)
+        if isinstance(vote, dict):
+            return name, vote
+    return None, None
+
+
+def _history_actions(case: dict) -> list[dict]:
+    rows = []
+    for event in case.get("history") or []:
+        if isinstance(event, dict):
+            rows.append(event)
+    for version in case.get("versions") or []:
+        if not isinstance(version, dict):
+            continue
+        for event in version.get("history") or []:
+            if isinstance(event, dict):
+                rows.append(event)
+    return rows
+
+
+def admin_actions(cases: dict, directory: dict, username: str, kind: str) -> list[dict]:
+    """Application rows for one admin. Accepted and rejected counts stay with the same account after a rename."""
+    admin = find_admin(directory, username)
+    if admin is None:
+        raise ValueError(f"No admin account named {username}")
+    aliases = admin_aliases(admin)
+    current = str(admin.get("username") or "")
+    wanted = str(kind or "").strip().lower()
+    if wanted not in {"accepted", "rejected", "pending"}:
+        raise ValueError("kind must be accepted, rejected, or pending")
+    rows = []
+    seen = set()
+    for case in (cases or {}).values():
+        if not isinstance(case, dict):
+            continue
+        application_id = case.get("applicationId") or case.get("application_id") or ""
+        status = case.get("status") or ""
+        if wanted == "pending":
+            if status != "PENDING":
+                continue
+            _key, vote = _vote_for(case.get("votes") or {}, aliases)
+            if vote:
+                continue
+            rows.append(
+                {
+                    "applicationId": application_id,
+                    "status": status,
+                    "performedBy": "",
+                    "currentAdmin": current,
+                    "at": case.get("updatedAt") or case.get("openedAt") or "",
+                    "decision": "PENDING",
+                }
+            )
+            continue
+        decision = "ACCEPT" if wanted == "accepted" else "REJECT"
+        found_history = False
+        for event in _history_actions(case):
+            if event.get("action") != decision or str(event.get("by") or "") not in aliases:
+                continue
+            found_history = True
+            stamp = (application_id, event.get("cycle"), event.get("action"), event.get("at"), event.get("by"))
+            if stamp in seen:
+                continue
+            seen.add(stamp)
+            rows.append(
+                {
+                    "applicationId": application_id,
+                    "status": status,
+                    "performedBy": event.get("by") or "",
+                    "currentAdmin": current,
+                    "at": event.get("at") or "",
+                    "decision": decision,
+                }
+            )
+        if found_history:
+            continue
+        vote_groups = [case.get("votes") or {}]
+        for version in case.get("versions") or []:
+            if isinstance(version, dict):
+                vote_groups.append(version.get("votes") or {})
+        for votes in vote_groups:
+            _key, vote = _vote_for(votes, aliases)
+            if not vote or vote.get("decision") != decision:
+                continue
+            stamp = (application_id, vote.get("at"), vote.get("performedBy") or _key, decision)
+            if stamp in seen:
+                continue
+            seen.add(stamp)
+            rows.append(
+                {
+                    "applicationId": application_id,
+                    "status": status,
+                    "performedBy": vote.get("performedBy") or _key or "",
+                    "currentAdmin": current,
+                    "at": vote.get("at") or "",
+                    "decision": decision,
+                }
+            )
+    rows.sort(key=lambda row: (row.get("at") or "", row.get("applicationId") or ""))
+    return rows
+
+
+def admin_counts(cases: dict, directory: dict) -> list[dict]:
+    shown = []
+    for row in public_accounts(directory):
+        if row.get("role") != "admin":
+            continue
+        item = dict(row)
+        item["accepted"] = len(admin_actions(cases, directory, row["username"], "accepted"))
+        item["rejected"] = len(admin_actions(cases, directory, row["username"], "rejected"))
+        item["pending"] = len(admin_actions(cases, directory, row["username"], "pending"))
+        shown.append(item)
+    return shown
+
+
+def rekey_admin_cases(cases: dict, old_username: str, new_username: str) -> dict:
+    """Move current vote keys to the new login. History keeps the original performer."""
+    old = str(old_username or "").strip()
+    new = str(new_username or "").strip()
+    if not old or not new or old == new:
+        return cases
+    updated = {}
+    for application_id, case in (cases or {}).items():
+        if not isinstance(case, dict):
+            updated[application_id] = case
+            continue
+        updated[application_id] = _rekey_case(case, old, new)
+    return updated
+
+
+def _rekey_case(case: dict, old: str, new: str) -> dict:
+    changed = dict(case)
+    changed["votes"] = _rekey_votes(case.get("votes") or {}, old, new)
+    versions = []
+    for version in case.get("versions") or []:
+        if isinstance(version, dict):
+            item = dict(version)
+            item["votes"] = _rekey_votes(version.get("votes") or {}, old, new)
+            versions.append(item)
+        else:
+            versions.append(version)
+    if "versions" in case:
+        changed["versions"] = versions
+    return changed
+
+
+def _rekey_votes(votes: dict, old: str, new: str) -> dict:
+    moved = dict(votes or {})
+    vote = moved.pop(old, None)
+    if isinstance(vote, dict):
+        kept = dict(vote)
+        kept.setdefault("performedBy", old)
+        if new in moved and isinstance(moved[new], dict):
+            return moved
+        moved[new] = kept
+    return moved
+
+
+def history_entries(entries: list | None, admin: str = "", aliases: list[str] | None = None) -> list[dict]:
     """Audit rows for the Super Admin dashboard: who, which admin, old value, new value."""
     wanted = str(admin or "").strip()
+    names = {wanted} if wanted else set()
+    for item in aliases or []:
+        name = str(item or "").strip()
+        if name:
+            names.add(name)
     rows = []
     for entry in entries or []:
         if not isinstance(entry, dict):
             continue
         shown = present_history(entry)
-        if wanted and wanted not in {shown["admin"], shown["target"]}:
+        if names and shown["admin"] not in names and shown["target"] not in names:
             continue
         rows.append(shown)
     return rows
@@ -629,7 +837,7 @@ def present_history(entry: dict) -> dict:
     }
 
 
-def update_login(directory: dict, role: str, username: str, new_username: str, password: str) -> dict:
+def update_login(directory: dict, role: str, username: str, new_username: str, password: str, name: str | None = None) -> dict:
     role = role.strip().lower()
     if role not in {"operator", "superadmin", "admin"}:
         raise ValueError("role must be operator, admin, or superadmin")
@@ -643,6 +851,7 @@ def update_login(directory: dict, role: str, username: str, new_username: str, p
         "superadmin": dict(directory["superadmin"]),
         "admins": [dict(row) for row in directory.get("admins") or [] if isinstance(row, dict)],
     }
+    ensure_profiles(updated)
     if role == "admin":
         match = next((row for row in updated["admins"] if row["username"] == current), None)
     else:
@@ -653,6 +862,13 @@ def update_login(directory: dict, role: str, username: str, new_username: str, p
     taken.extend(row["username"] for row in updated["admins"])
     if renamed != current and renamed in taken:
         raise ValueError(f"{renamed} is already used")
+    if role == "admin" and renamed != current:
+        previous = [str(item) for item in match.get("previousUsernames") or [] if str(item).strip()]
+        if current not in previous:
+            previous.append(current)
+        match["previousUsernames"] = previous
     match["username"] = renamed
     match["password"] = secret
+    if role == "admin" and name is not None and str(name).strip():
+        match["name"] = str(name).strip()
     return updated

@@ -60,6 +60,8 @@ input, select, button {
 }
 button { cursor: pointer; background: var(--teal); color: white; border-color: var(--teal-ink); }
 button.secondary { background: white; color: var(--ink); }
+button.count { height: auto; padding: 0; border: 0; background: none; color: var(--teal); text-decoration: underline; }
+h3 { margin: 16px 0 8px; font-size: 16px; }
 button:disabled { opacity: 0.45; cursor: default; }
 .form-error { margin: 0; color: var(--bad); font-size: 14px; }
 

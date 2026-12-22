@@ -193,6 +193,56 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(trail["audit"][0]["status"], "SUPERSEDED")
         self.assertEqual(trail["audit"][0]["votes"]["admin1"]["decision"], "ACCEPT")
 
+    def test_renamed_admin_keeps_the_same_account_votes_and_counts(self):
+        from schedulermp.approval import (
+            admin_actions,
+            admin_counts,
+            authenticate_directory,
+            ensure_profiles,
+            rekey_admin_cases,
+            update_login,
+        )
+
+        directory = ensure_profiles({
+            "operator": {"username": "admin", "password": "admin"},
+            "superadmin": {"username": "superadmin", "password": "admin"},
+            "admins": [{"username": f"admin{index}", "password": "admin", "name": f"Admin {index}"} for index in range(1, 6)],
+        })
+        account_id = directory["admins"][0]["id"]
+        case, _rows = open_case(None, MISMATCH, "2026-12-22T00:00:00Z")
+        case = decide(case, "admin1", "admin", "ACCEPT", "", "2026-12-22T00:00:01Z")
+        other, _rows = open_case(None, {**MISMATCH, "applicationId": "TDR2"}, "2026-12-22T00:00:02Z")
+        cases = {"TDR1": case, "TDR2": other}
+        before = admin_counts(cases, directory)[0]
+        self.assertEqual(before["accepted"], 1)
+        self.assertEqual(before["pending"], 1)
+        updated = update_login(directory, "admin", "admin1", "F", "secret", "F")
+        self.assertEqual(updated["admins"][0]["id"], account_id)
+        self.assertEqual(updated["admins"][0]["username"], "F")
+        self.assertEqual(updated["admins"][0]["name"], "F")
+        self.assertEqual(updated["admins"][0]["previousUsernames"], ["admin1"])
+        self.assertIsNone(authenticate_directory(updated, "admin1", "admin"))
+        self.assertEqual(authenticate_directory(updated, "F", "secret")["role"], "admin")
+        moved = rekey_admin_cases(cases, "admin1", "F")
+        self.assertEqual(moved["TDR1"]["votes"]["F"]["decision"], "ACCEPT")
+        self.assertEqual(moved["TDR1"]["votes"]["F"]["performedBy"], "admin1")
+        accepted_event = next(item for item in moved["TDR1"]["history"] if item.get("action") == "ACCEPT")
+        self.assertEqual(accepted_event["by"], "admin1")
+        self.assertNotIn("admin1", moved["TDR1"]["votes"])
+        with self.assertRaises(ValueError):
+            decide(moved["TDR1"], "F", "admin", "ACCEPT", "", "2026-12-22T00:00:03Z", [row["username"] for row in updated["admins"]])
+        moved["TDR2"] = decide(moved["TDR2"], "F", "admin", "ACCEPT", "", "2026-12-22T00:00:04Z", [row["username"] for row in updated["admins"]])
+        after = admin_counts(moved, updated)[0]
+        self.assertEqual(after["accepted"], 2)
+        self.assertEqual(after["pending"], 0)
+        accepted = admin_actions(moved, updated, "F", "accepted")
+        self.assertEqual([row["performedBy"] for row in accepted], ["admin1", "F"])
+        self.assertEqual(accepted[0]["currentAdmin"], "F")
+        self.assertEqual(accepted[0]["applicationId"], "TDR1")
+        pending_other = admin_actions({"TDR2": other}, directory, "admin1", "pending")
+        self.assertEqual(pending_other[0]["applicationId"], "TDR2")
+        self.assertEqual(pending_other[0]["currentAdmin"], "admin1")
+
 
 def _value(tdr: str, chain: str) -> dict:
     return {

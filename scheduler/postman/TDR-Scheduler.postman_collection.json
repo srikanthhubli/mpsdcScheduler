@@ -299,7 +299,7 @@
         "method": "GET",
         "header": [],
         "url": "{{baseUrl}}/accounts",
-        "description": "Super Admin only. Returns the operator, the Super Admin, and the five admin users. Admin rows include name, department, contactNumber, designation, email, and document file name. Passwords are not included. A non-Super Admin receives 403."
+        "description": "Super Admin only. Returns the operator, the Super Admin, and the five admin users. Admin rows include id, name, department, contactNumber, designation, email, previousUsernames, accepted, rejected, pending, and document file name. Passwords are not included. A non-Super Admin receives 403."
       }
     },
     {
@@ -318,7 +318,7 @@
         "method": "GET",
         "header": [],
         "url": "{{baseUrl}}/accounts/history",
-        "description": "Super Admin only. Same response as GET /audit. history lists who made the change (actor), which admin was changed (admin), and each field as oldValue and newValue. Actions: PROFILE_UPDATE, PROFILE_DOCUMENT, ACCOUNT_UPDATE, APPROVAL_DOCUMENT. A password change is recorded as (hidden) to (updated). The password text is never returned. An empty log returns count 0 and history []."
+        "description": "Super Admin only. Same response as GET /audit. history lists who made the change (actor), which admin was changed (admin), and each field as oldValue and newValue. Actions: PROFILE_UPDATE, PROFILE_DOCUMENT, ACCOUNT_UPDATE, APPROVAL_DOCUMENT. A password change is recorded as (hidden) to (updated). The password text is never returned. An empty log returns count 0 and history []. After a rename, ?admin= can be the current or a previous user id."
       }
     },
     {
@@ -371,9 +371,26 @@
       "request": {
         "method": "POST",
         "header": [{"key": "Content-Type", "value": "application/json"}],
-        "body": {"mode": "raw", "raw": "{\n  \"role\": \"admin\",\n  \"username\": \"admin1\",\n  \"newUsername\": \"admin1\",\n  \"password\": \"new-password\"\n}"},
+        "body": {"mode": "raw", "raw": "{\n  \"role\": \"admin\",\n  \"username\": \"admin1\",\n  \"newUsername\": \"admin1\",\n  \"name\": \"Admin One\",\n  \"password\": \"new-password\"\n}"},
         "url": "{{baseUrl}}/accounts",
-        "description": "Super Admin only. username is the current user id. newUsername can stay the same. password is the replacement password. role is operator, admin, or superadmin."
+        "description": "Super Admin only. username is the current user id. newUsername can stay the same. password is the replacement password. role is operator, admin, or superadmin. For an admin, name is optional. A rename keeps the same account id, moves current votes to the new user id, and keeps earlier history under the old user id."
+      }
+    },
+    {
+      "name": "Admin action details",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/accounts/actions?username=admin1&kind=accepted",
+          "host": ["{{baseUrl}}"],
+          "path": ["accounts", "actions"],
+          "query": [
+            {"key": "username", "value": "admin1"},
+            {"key": "kind", "value": "accepted", "description": "accepted, rejected, or pending"}
+          ]
+        },
+        "description": "Super Admin only. Lists applications for one admin count. Each row has applicationId, status, performedBy, currentAdmin, at, and decision. After a rename, username can be the current or a previous user id."
       }
     },
     {
