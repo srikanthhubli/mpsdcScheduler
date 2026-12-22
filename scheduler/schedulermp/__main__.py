@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("status", help="show whether the background scheduler is running")
     logs = sub.add_parser("logs", help="show the background scheduler log")
     logs.add_argument("-f", "--follow", action="store_true", help="keep printing new log lines")
+    logs.add_argument("--calls", action="store_true", help="show the tabular HTTP call log")
     sub.add_parser("install", help="install a systemd service that starts on boot")
 
     phase1 = sub.add_parser("phase1", help="verify DRC certificates against blockchain")

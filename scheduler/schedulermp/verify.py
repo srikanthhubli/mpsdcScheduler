@@ -7,6 +7,7 @@ been sent through its upload API is not a mismatch. This call does not write to 
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 from schedulermp.compare import (
     align_transferee,
@@ -56,17 +57,16 @@ def verify_application(service: SyncService, application_id: str) -> dict:
             chain_application_canonical(chain_body),
         )
     )
+    by_certificate: dict[str, list] = {}
+    for drc in bundle.drcs:
+        number = _certificate(drc)
+        if number:
+            by_certificate.setdefault(number, []).append(drc)
+    owner_reads, drc_reads = _chain_reads(service, application_id, bundle.owners, list(by_certificate))
     for index, owner in enumerate(bundle.owners, 1):
         owner_id = _owner(owner)
         log.info("verify %s owner %s of %s (%s)", application_id, index, len(bundle.owners), owner_id)
-        status, body, _api = _chain_read(
-            service.chain,
-            "get_owner",
-            (owner_id, application_id),
-            "/Agency/GetOwnerDetails",
-            {"owner_id": owner_id, "applicationid": application_id},
-            "GET /api/tdr/owners/{ownerId}",
-        )
+        status, body, _api = owner_reads[index - 1]
         if is_missing(status, body):
             log.info("verify %s owner %s has not been sent to the blockchain", application_id, owner_id)
             continue
@@ -78,21 +78,9 @@ def verify_application(service: SyncService, application_id: str) -> dict:
                 owner_id,
             )
         )
-    by_certificate: dict[str, list] = {}
-    for drc in bundle.drcs:
-        number = _certificate(drc)
-        if number:
-            by_certificate.setdefault(number, []).append(drc)
     for index, (number, tdr_rows) in enumerate(by_certificate.items(), 1):
         log.info("verify %s DRC %s of %s (%s)", application_id, index, len(by_certificate), number)
-        status, body, _api = _chain_read(
-            service.chain,
-            "get_drc",
-            (number,),
-            "/Agency/GetDRCDetails",
-            {"certificateNumber": number},
-            "GET /Agency/GetDRCDetails",
-        )
+        status, body, _api = drc_reads[number]
         if is_missing(status, body):
             log.info("verify %s certificate %s has not been sent to the blockchain", application_id, number)
             continue
@@ -110,6 +98,45 @@ def verify_application(service: SyncService, application_id: str) -> dict:
         return _done(True, application_id, "MISMATCH", "Blockchain data mismatch detected.", mismatches)
     log.info("verify %s MATCH", application_id)
     return _done(True, application_id, "MATCH", "All blockchain-managed fields match.", [])
+
+
+def _chain_reads(service: SyncService, application_id: str, owners: list, certificates: list[str]) -> tuple[dict, dict]:
+    """Read every owner and certificate from the chain together. The compare order stays the same."""
+    owner_ids = [_owner(owner) for owner in owners]
+    workers = max(1, min(8, len(owner_ids) + len(certificates)))
+    owner_reads = []
+    drc_reads = {}
+    if not owner_ids and not certificates:
+        return owner_reads, drc_reads
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        owner_futures = [
+            pool.submit(
+                _chain_read,
+                service.chain,
+                "get_owner",
+                (owner_id, application_id),
+                "/Agency/GetOwnerDetails",
+                {"owner_id": owner_id, "applicationid": application_id},
+                "GET /api/tdr/owners/{ownerId}",
+            )
+            for owner_id in owner_ids
+        ]
+        drc_futures = {
+            number: pool.submit(
+                _chain_read,
+                service.chain,
+                "get_drc",
+                (number,),
+                "/Agency/GetDRCDetails",
+                {"certificateNumber": number},
+                "GET /Agency/GetDRCDetails",
+            )
+            for number in certificates
+        }
+        owner_reads = [future.result() for future in owner_futures]
+        for number, future in drc_futures.items():
+            drc_reads[number] = future.result()
+    return owner_reads, drc_reads
 
 
 def _text(value) -> str:

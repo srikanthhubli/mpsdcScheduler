@@ -102,8 +102,13 @@ class SyncService:
 
     def load_bundle(self, application_id: str, owner_ids: list[str], certificate_nos: list[str], scan_certs: bool) -> Bundle:
         bundle = Bundle(application_id)
-        self._safe_absorb(bundle, "generating", lambda: self.tdr.generating_by_application(application_id))
-        self._safe_absorb(bundle, "application", lambda: self.tdr.application_detail(application_id))
+        # These two TDR reads do not depend on each other. Waiting for them one after the other doubles the verify time.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            generating = pool.submit(self._fetch, "generating", application_id, lambda: self.tdr.generating_by_application(application_id))
+            application = pool.submit(self._fetch, "application", application_id, lambda: self.tdr.application_detail(application_id))
+            for payload in (generating.result(), application.result()):
+                if payload is not None:
+                    bundle.absorb(payload)
         for owner_id in owner_ids:
             self._safe_absorb(bundle, f"owner {owner_id}", lambda owner_id=owner_id: self.tdr.owner_by_id(owner_id))
         for certificate_no in certificate_nos:
@@ -124,6 +129,14 @@ class SyncService:
                     bundle.absorb(payload)
         bundle.application_id = bundle.resolved_application_id() or application_id
         return bundle
+
+    def _fetch(self, label: str, application_id: str, fetch):
+        log.info("loading %s for %s", label, application_id)
+        try:
+            return fetch()
+        except ApiError as exc:
+            log.info("TDR %s unavailable for %s: %s", label, application_id, exc.message)
+            return None
 
     def _safe_absorb(self, bundle: Bundle, label: str, fetch) -> None:
         log.info("loading %s for %s", label, bundle.application_id)

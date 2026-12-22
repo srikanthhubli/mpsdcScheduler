@@ -25,11 +25,42 @@ def log_file(day: str | None = None) -> Path:
     return log_dir() / f"scheduler-{stamp}.log"
 
 
+CALL_HEADER = (
+    f"{'time':<19}  {'service':<12}  {'method':<6}  {'host':<28}  {'path':<42}  "
+    f"{'dns_ms':>7}  {'call_ms':>7}  {'gap_ms':>7}  {'status':<10}  detail"
+)
+
+
+def call_log_file(day: str | None = None) -> Path:
+    stamp = day or datetime.now().strftime("%Y-%m-%d")
+    return log_dir() / f"scheduler-{stamp}-calls.log"
+
+
+def append_call_row(row: str) -> None:
+    """Append one aligned call row. The header is written once per day."""
+    with _write_lock:
+        path = call_log_file()
+        _prune()
+        new = not path.exists() or path.stat().st_size == 0
+        with path.open("a", encoding="utf-8") as handle:
+            if new:
+                handle.write(CALL_HEADER + "\n")
+            handle.write(row.rstrip("\n") + "\n")
+
+
 def latest_log_file() -> Path:
     today = log_file()
     if today.exists():
         return today
-    found = sorted(log_dir().glob("scheduler-*.log"))
+    found = sorted(path for path in log_dir().glob("scheduler-*.log") if not path.name.endswith("-calls.log"))
+    return found[-1] if found else today
+
+
+def latest_call_log_file() -> Path:
+    today = call_log_file()
+    if today.exists():
+        return today
+    found = sorted(log_dir().glob("scheduler-*-calls.log"))
     return found[-1] if found else today
 
 
@@ -44,7 +75,7 @@ def append_log_line(line: str) -> None:
 def _prune(now: datetime | None = None) -> None:
     cutoff = ((now or datetime.now()) - timedelta(days=RETAIN_DAYS)).date()
     for path in log_dir().glob("scheduler-*.log"):
-        stamp = path.stem.replace("scheduler-", "", 1)
+        stamp = path.stem.replace("scheduler-", "", 1).replace("-calls", "", 1)
         try:
             day = datetime.strptime(stamp, "%Y-%m-%d").date()
         except ValueError:

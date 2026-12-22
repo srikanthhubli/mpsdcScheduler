@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import ssl
+import threading
 import time
 import uuid
 import urllib.error
@@ -11,7 +13,12 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from schedulermp.dailylog import append_call_row
+
 log = logging.getLogger("schedulermp.http")
+_call_lock = threading.Lock()
+_last_call_finished = 0.0
+_DNS_PROBE_SEC = 8
 
 _SECRET_QUERY = ("key", "token", "password", "secret")
 
@@ -150,13 +157,18 @@ class HttpClient:
         attempt = 0
         target = safe_url(url)
         while True:
-            started = time.monotonic()
-            req = urllib.request.Request(url, data=data, headers=headers, method=method)
             log.info("%s %s %s waiting, timeout %ss", self.name, method, target, self.timeout)
+            gap_ms = _gap_ms()
+            dns_ms, dns_error = _dns_ms(url)
+            if dns_error:
+                log.warning("%s %s %s DNS %sms: %s", self.name, method, target, dns_ms, dns_error)
+            call_started = time.monotonic()
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl) as resp:
                     raw = resp.read().decode("utf-8")
-                    elapsed = int((time.monotonic() - started) * 1000)
+                    elapsed = int((time.monotonic() - call_started) * 1000)
+                    _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(resp.status), dns_error)
                     if not raw:
                         log.info("%s %s %s %s %sms", self.name, method, target, resp.status, elapsed)
                         return resp.status, {}
@@ -170,7 +182,7 @@ class HttpClient:
                             {"error": raw[:500]},
                             False,
                         )
-                    log.info("%s %s %s %s %sms", self.name, method, target, resp.status, elapsed)
+                    log.info("%s %s %s %s %sms dns %sms", self.name, method, target, resp.status, elapsed, dns_ms)
                     return resp.status, parsed
             except urllib.error.HTTPError as exc:
                 raw = exc.read().decode("utf-8", errors="replace")
@@ -183,15 +195,22 @@ class HttpClient:
                 expected = is_duplicate(exc.code, parsed) or is_missing(exc.code, parsed)
                 if retryable and not expected and attempt < retries:
                     attempt += 1
+                    elapsed = int((time.monotonic() - call_started) * 1000)
+                    _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(exc.code), f"retry {attempt}: {detail}")
                     log.info("%s %s %s HTTP %s, retry %s: %s", self.name, method, target, exc.code, attempt, detail)
                     time.sleep(min(2 ** attempt, 8))
                     continue
+                elapsed = int((time.monotonic() - call_started) * 1000)
+                _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(exc.code), detail)
                 if expected:
                     log.debug("%s %s %s HTTP %s: %s", self.name, method, target, exc.code, detail)
                 else:
                     log.warning("%s %s %s HTTP %s: %s", self.name, method, target, exc.code, detail)
                 raise ApiError(exc.code, f"{self.name} HTTP {exc.code}: {detail}", parsed, retryable) from exc
             except urllib.error.URLError as exc:
+                elapsed = int((time.monotonic() - call_started) * 1000)
+                fail = "DNS" if dns_error else _fail_status(exc.reason)
+                _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, fail, str(exc.reason))
                 if attempt < retries:
                     attempt += 1
                     log.info("%s %s %s connection failed, retry %s: %s", self.name, method, target, attempt, exc.reason)
@@ -201,6 +220,9 @@ class HttpClient:
                 raise ApiError(0, f"{self.name} connection failed: {exc.reason}", None, True) from exc
             except (TimeoutError, ConnectionError, OSError) as exc:
                 # A reset while reading the status line is not an HTTPError or URLError.
+                elapsed = int((time.monotonic() - call_started) * 1000)
+                fail = "DNS" if dns_error else _fail_status(exc)
+                _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, fail, str(exc))
                 if attempt < retries:
                     attempt += 1
                     log.info("%s %s %s connection failed, retry %s: %s", self.name, method, target, attempt, exc)
@@ -208,3 +230,114 @@ class HttpClient:
                     continue
                 log.warning("%s %s %s connection failed: %s", self.name, method, target, exc)
                 raise ApiError(0, f"{self.name} connection failed: {exc}", None, True) from exc
+
+
+def _dns_ms(url: str) -> tuple[int, str]:
+    """Time a name lookup. The addresses are not used to open the connection."""
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ""
+    if not host:
+        return 0, ""
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    result: dict[str, Any] = {}
+
+    def lookup() -> None:
+        try:
+            socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            result["error"] = ""
+        except OSError as exc:
+            result["error"] = str(exc)
+
+    started = time.monotonic()
+    worker = threading.Thread(target=lookup, name="dns-probe", daemon=True)
+    worker.start()
+    worker.join(_DNS_PROBE_SEC)
+    elapsed = int((time.monotonic() - started) * 1000)
+    if worker.is_alive():
+        return elapsed, "DNS lookup timed out"
+    return elapsed, str(result.get("error") or "")
+
+
+def _fail_status(reason: Any) -> str:
+    text = str(reason).lower()
+    errno = getattr(reason, "errno", None)
+    if errno in {-2, -3} or "name or service not known" in text or "temporary failure in name resolution" in text:
+        return "DNS"
+    if "nodename nor servname" in text or "no address associated" in text:
+        return "DNS"
+    if isinstance(reason, TimeoutError) or "timed out" in text or "timeout" in text:
+        return "TIMEOUT"
+    return "CONNECTION"
+
+
+def _clip(text: str, width: int) -> str:
+    value = " ".join(str(text).split())
+    if len(value) <= width:
+        return value
+    if width <= 3:
+        return value[:width]
+    return value[: width - 3] + "..."
+
+
+def format_call_row(
+    when: str,
+    service: str,
+    method: str,
+    host: str,
+    path: str,
+    dns_ms: int,
+    call_ms: int,
+    gap_ms: int,
+    status: str,
+    detail: str,
+) -> str:
+    return (
+        f"{when:<19}  {_clip(service, 12):<12}  {_clip(method, 6):<6}  {_clip(host, 28):<28}  "
+        f"{_clip(path, 42):<42}  {dns_ms:>7}  {call_ms:>7}  {gap_ms:>7}  {_clip(status, 10):<10}  "
+        f"{_clip(detail, 120)}"
+    )
+
+
+def _gap_ms() -> int:
+    with _call_lock:
+        if _last_call_finished <= 0:
+            return 0
+        gap = int((time.monotonic() - _last_call_finished) * 1000)
+        return gap if gap > 0 else 0
+
+
+def _record_call(
+    service: str,
+    method: str,
+    url: str,
+    dns_ms: int,
+    call_ms: int,
+    gap_ms: int,
+    status: str,
+    detail: str,
+) -> None:
+    global _last_call_finished
+    with _call_lock:
+        _last_call_finished = time.monotonic()
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ""
+    path = parsed.path or "/"
+    if parsed.query:
+        path = path + "?" + parsed.query
+    shown = detail
+    if dns_ms >= 1000 and not shown:
+        shown = "slow DNS"
+    row = format_call_row(
+        time.strftime("%Y-%m-%d %H:%M:%S"),
+        service,
+        method,
+        host,
+        path,
+        dns_ms,
+        call_ms,
+        gap_ms,
+        status,
+        shown,
+    )
+    append_call_row(row)
+    log.info("call %s", row)

@@ -1,7 +1,7 @@
 import unittest
 
 from schedulermp.compare import describe_diffs
-from schedulermp.http_client import _ca_candidates, error_text, safe_url
+from schedulermp.http_client import _ca_candidates, _fail_status, error_text, format_call_row, safe_url
 from schedulermp.server import _id_list, _limit
 
 
@@ -31,6 +31,26 @@ class RequestShapeTests(unittest.TestCase):
         self.assertEqual(len(found), len(set(found)))
         for path in found:
             self.assertTrue(path.endswith(".crt") or path.endswith(".pem") or "ca-certificates" in path)
+
+    def test_call_row_keeps_dns_and_gap_columns(self):
+        row = format_call_row(
+            "2026-12-22 14:43:01",
+            "TDR",
+            "GET",
+            "gisuat.mp.gov.in",
+            "/TDR/TDRService/api/DataSharing/GetApplicationList",
+            1840,
+            6200,
+            12,
+            "DNS",
+            "Name or service not known",
+        )
+        self.assertIn("   1840", row)
+        self.assertIn("   6200", row)
+        self.assertIn("     12", row)
+        self.assertIn("DNS", row)
+        self.assertEqual(_fail_status(OSError(-2, "Name or service not known")), "DNS")
+        self.assertEqual(_fail_status("timed out"), "TIMEOUT")
 
     def test_gateway_html_does_not_stay_in_the_error(self):
         text = error_text("<html><title>403 Forbidden</title><body>Forbidden</body></html>")

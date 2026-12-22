@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from schedulermp.dailylog import append_log_line, latest_log_file
+from schedulermp.dailylog import append_log_line, latest_call_log_file, latest_log_file
 
 SERVICE = "tdr-scheduler"
 RESTART_SEC = 3
@@ -95,7 +95,7 @@ def run(args) -> None:
     elif command == "status":
         status()
     elif command == "logs":
-        logs(args.follow)
+        logs(args.follow, getattr(args, "calls", False))
     elif command == "install":
         install()
 
@@ -226,13 +226,13 @@ def status() -> None:
     print(f"log: {log_path()}")
 
 
-def logs(follow: bool) -> None:
-    if systemd_unit_installed():
+def logs(follow: bool, calls: bool = False) -> None:
+    if systemd_unit_installed() and not calls:
         command = ["journalctl", "-u", SERVICE, "-n", "100"]
         if follow:
             command.append("-f")
         os.execvp(command[0], command)
-    path = log_path()
+    path = latest_call_log_file() if calls else log_path()
     if not path.exists():
         print(f"no log yet at {path}")
         return
