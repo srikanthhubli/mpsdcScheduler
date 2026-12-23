@@ -213,7 +213,9 @@ class ApprovalTests(unittest.TestCase):
             authenticate_directory,
             ensure_profiles,
             rekey_admin_cases,
+            repair_admin_cases,
             update_login,
+            votes_for_current_admins,
         )
 
         directory = ensure_profiles({
@@ -259,6 +261,16 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(kept["admins"][0]["password"], "secret")
         self.assertEqual(kept["admins"][0]["name"], "Admin F")
         self.assertEqual(kept["admins"][0]["id"], account_id)
+        leftover = {"TDR1": case, "TDR2": other}
+        repaired = repair_admin_cases(leftover, updated)
+        self.assertEqual(repaired["TDR1"]["votes"]["F"]["performedBy"], "admin1")
+        self.assertNotIn("admin1", repaired["TDR1"]["votes"])
+        shown = votes_for_current_admins(case["votes"], updated)
+        self.assertEqual(shown["F"]["decision"], "ACCEPT")
+        self.assertEqual(shown["F"]["performedBy"], "admin1")
+        doubled = dict(moved["TDR1"])
+        doubled["history"] = list(moved["TDR1"]["history"]) + [{"at": "2026-12-22T00:00:09Z", "action": "ACCEPT", "by": "admin1", "cycle": 1}]
+        self.assertEqual(len(admin_actions({"TDR1": doubled}, updated, "F", "accepted")), 1)
 
     def test_a_later_verify_adds_the_new_mismatch_and_keeps_the_old_one(self):
         first, _rows = open_case(None, _value("200", "100"), "2026-12-23T00:00:00Z")

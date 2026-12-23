@@ -566,9 +566,10 @@ def update_profile(directory: dict, username: str, fields: dict) -> tuple[dict, 
         "admins": [dict(row) for row in directory.get("admins") or [] if isinstance(row, dict)],
     }
     ensure_profiles(updated)
-    match = next((row for row in updated["admins"] if row["username"] == current), None)
+    match = find_admin(updated, current)
     if match is None:
         raise ValueError(f"No admin account named {current}")
+    match = next(row for row in updated["admins"] if row.get("id") == match.get("id") or row.get("username") == match.get("username"))
     changes = {}
     for field in PROFILE_FIELDS:
         if field not in fields:
@@ -750,7 +751,7 @@ def admin_actions(cases: dict, directory: dict, username: str, kind: str) -> lis
             if event.get("action") != decision or str(event.get("by") or "") not in aliases:
                 continue
             found_history = True
-            stamp = (application_id, event.get("cycle"), event.get("action"), event.get("at"), event.get("by"))
+            stamp = (application_id, event.get("cycle") or case.get("cycle") or 1, decision)
             if stamp in seen:
                 continue
             seen.add(stamp)
@@ -766,15 +767,15 @@ def admin_actions(cases: dict, directory: dict, username: str, kind: str) -> lis
             )
         if found_history:
             continue
-        vote_groups = [case.get("votes") or {}]
+        vote_groups = [(case.get("cycle") or 1, case.get("votes") or {})]
         for version in case.get("versions") or []:
             if isinstance(version, dict):
-                vote_groups.append(version.get("votes") or {})
-        for votes in vote_groups:
+                vote_groups.append((version.get("cycle") or version.get("version") or 1, version.get("votes") or {}))
+        for cycle, votes in vote_groups:
             _key, vote = _vote_for(votes, aliases)
             if not vote or vote.get("decision") != decision:
                 continue
-            stamp = (application_id, vote.get("at"), vote.get("performedBy") or _key, decision)
+            stamp = (application_id, cycle, decision)
             if stamp in seen:
                 continue
             seen.add(stamp)
@@ -818,6 +819,42 @@ def rekey_admin_cases(cases: dict, old_username: str, new_username: str) -> dict
             continue
         updated[application_id] = _rekey_case(case, old, new)
     return updated
+
+
+def repair_admin_cases(cases: dict, directory: dict) -> dict:
+    """Move leftover votes from earlier user ids onto the current admin login."""
+    updated = dict(cases or {})
+    for admin in (directory or {}).get("admins") or []:
+        if not isinstance(admin, dict):
+            continue
+        current = str(admin.get("username") or "").strip()
+        for previous in admin_aliases(admin):
+            if previous and current and previous != current:
+                updated = rekey_admin_cases(updated, previous, current)
+    return updated
+
+
+def votes_for_current_admins(votes: dict, directory: dict) -> dict:
+    """Show each vote under the admin's current user id. performedBy stays the original actor."""
+    shown = {}
+    claimed = set()
+    for admin in (directory or {}).get("admins") or []:
+        if not isinstance(admin, dict):
+            continue
+        current = str(admin.get("username") or "").strip()
+        if not current:
+            continue
+        key, vote = _vote_for(votes or {}, admin_aliases(admin))
+        if not vote:
+            continue
+        item = dict(vote)
+        item.setdefault("performedBy", key or current)
+        shown[current] = item
+        claimed.update(admin_aliases(admin))
+    for name, vote in (votes or {}).items():
+        if name not in claimed and name not in shown:
+            shown[name] = vote
+    return shown
 
 
 def _rekey_case(case: dict, old: str, new: str) -> dict:

@@ -449,7 +449,7 @@ class SchedulerApp:
         return folder
 
     def login_directory(self) -> dict:
-        from schedulermp.approval import directory_or_default, ensure_profiles
+        from schedulermp.approval import directory_or_default, ensure_profiles, repair_admin_cases
 
         current = self.store.accounts()
         directory = ensure_profiles(directory_or_default(current, self.settings.admin_username, self.settings.admin_password))
@@ -457,6 +457,11 @@ class SchedulerApp:
         missing_id = any(isinstance(row, dict) and not str(row.get("id") or "").strip() for row in saved_admins)
         if not current or len(saved_admins) != 5 or missing_id:
             self.store.save_accounts(directory)
+        cases = self.store.cases()
+        repaired = repair_admin_cases(cases, directory)
+        for application_id, case in repaired.items():
+            if case != cases.get(application_id):
+                self.store.save_case(application_id, case)
         return directory
 
     def update_admin_profile(self, actor: str, username: str, fields: dict, document: dict | None = None) -> dict:
@@ -475,7 +480,11 @@ class SchedulerApp:
                 actor,
                 at,
             )
-            match = next(row for row in directory["admins"] if row["username"] == username.strip())
+            from schedulermp.approval import find_admin
+
+            match = find_admin(directory, username)
+            if match is None:
+                raise ValueError(f"No admin account named {username.strip()}")
             previous = (match.get("document") or {}).get("fileName") or ""
             match["document"] = meta
             changes["document"] = {"from": previous, "to": meta["fileName"]}
@@ -497,6 +506,7 @@ class SchedulerApp:
         from schedulermp.approval import callback_rows, decide, save_upload
         from schedulermp.store import utc_now
 
+        directory = self.login_directory()
         case = self.store.cases().get(application_id)
         if not case:
             raise ValueError("No mismatch is open for that application")
@@ -508,7 +518,7 @@ class SchedulerApp:
             decision,
             reason,
             at,
-            [row["username"] for row in self.login_directory()["admins"]],
+            [row["username"] for row in directory["admins"]],
         )
         if document and (document.get("data") or document.get("fileName")):
             meta = save_upload(
@@ -869,7 +879,9 @@ def make_handler(app: SchedulerApp):
                 if account.get("role") != "superadmin":
                     raise PermissionError("Only the Super Admin can view profile documents")
                 username = str(query.get("username") or "").strip()
-                row = next((item for item in app.login_directory()["admins"] if item["username"] == username), None)
+                from schedulermp.approval import find_admin
+
+                row = find_admin(app.login_directory(), username)
                 document = (row or {}).get("document") if isinstance(row, dict) else None
             else:
                 application_id = str(query.get("applicationId") or "").strip()
@@ -921,14 +933,15 @@ def make_handler(app: SchedulerApp):
                 self._json(200, {"checks": app.store.checks()})
                 return
             if parsed.path == "/approvals":
-                from schedulermp.approval import public_document, reported_mismatches
+                from schedulermp.approval import public_document, reported_mismatches, votes_for_current_admins
 
+                directory = app.login_directory()
                 approvals = []
                 for case in app.store.cases().values():
                     row = dict(case)
                     row["mismatches"] = reported_mismatches(case.get("mismatches"))
                     votes = {}
-                    for name, vote in (case.get("votes") or {}).items():
+                    for name, vote in votes_for_current_admins(case.get("votes") or {}, directory).items():
                         if not isinstance(vote, dict):
                             votes[str(name)] = {"decision": str(vote or "")}
                             continue
@@ -938,7 +951,7 @@ def make_handler(app: SchedulerApp):
                         votes[name] = shown
                     row["votes"] = votes
                     approvals.append(row)
-                admins = app.login_directory().get("admins") or []
+                admins = directory.get("admins") or []
                 self._json(200, {
                     "approvals": approvals,
                     "approvers": [

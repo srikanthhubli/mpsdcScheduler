@@ -36,7 +36,7 @@ Do these in order. The expected result is the pass line.
 5. **Run, phase 2.** Application `TDR202471184557197`, limit `1`, Force off. Pass: the phase 2 card lists that application id, then each stage, and ends `COMPLETED` or shows `FAILED` with a reason. Pause is enabled only while the status is running. Stop leaves later ids as `NOT_STARTED`.
 6. **One shot.** Check "Run this list once and turn the daily legacy schedule off" only when you intend to disable the daily schedule. Pass: after the run, the legacy schedule line says it is off.
 7. **Run, phase 3.** Same application id, owner `101`, certificate `DRC/2024/00002/Indore`. Pass: the phase 3 card shows that one id. Jobs, mode `live`, shows the four stages.
-8. **Approvals.** Sign in as `admin1` / `admin`. Pass: the Approvals screen lists mismatch cases, or says none are waiting. Accept and Reject appear only for a pending case this user has not voted on. Sign in as `superadmin` / `admin`. Pass: no Accept or Reject. A rejected case shows Reopen, Return, and Close.
+8. **Approvals.** Sign in as `admin1` / `admin`. Pass: the Approvals screen lists mismatch cases, or says none are waiting. Accept and Reject appear only for a pending case this user has not voted on. Sign in as `superadmin` / `admin`. Pass: no Accept or Reject. A rejected case shows Reopen, Return, and Close. The same screen lists admin accounts, clickable Accepted, Rejected, and Pending counts, and the form that changes an admin name, user id, and password on the same account id.
 9. **Sign out.** Pass: the login card returns. The next screen action says `Login required`.
 
 Do not run phase 1 with an empty certificate and limit `0` on the first try. That walks every certificate and holds the request until it finishes.

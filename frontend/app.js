@@ -1,5 +1,5 @@
 const screens = ["overview", "verifications", "jobs", "run", "approvals", "admins"];
-const state = { screen: "overview", status: null, verifications: {}, jobs: {}, approvals: [], detail: null, message: "", token: sessionStorage.getItem("tdrToken") || "", role: sessionStorage.getItem("tdrRole") || "", username: sessionStorage.getItem("tdrUser") || "", runs: { phase1: null, phase2: null, phase3: null }, runTimer: 0, seenRuns: {}, jobMode: "all", accounts: [], audit: [], accountError: "", auditError: "", accountsLoaded: false, profileUser: "", actionDetail: null };
+const state = { screen: "overview", status: null, verifications: {}, jobs: {}, approvals: [], detail: null, message: "", token: sessionStorage.getItem("tdrToken") || "", role: sessionStorage.getItem("tdrRole") || "", username: sessionStorage.getItem("tdrUser") || "", runs: { phase1: null, phase2: null, phase3: null }, runTimer: 0, seenRuns: {}, jobMode: "all", accounts: [], audit: [], accountError: "", auditError: "", accountsLoaded: false, profileUser: "", accountPick: "", actionDetail: null };
 
 const apiBaseInput = document.querySelector("#apiBase");
 const health = document.querySelector("#health");
@@ -758,19 +758,30 @@ function shownMismatches(rows) {
 
 function accountEditor() {
   const accounts = state.accounts || [];
-  const options = accounts.map((row) => `<option value="${escapeAttr(row.role)}:${escapeAttr(row.username)}">${escapeHtml(row.role)} · ${escapeHtml(row.username)}</option>`).join("");
+  const admins = accounts.filter((row) => row.role === "admin");
+  if (!state.accountPick && admins[0]) state.accountPick = `admin:${admins[0].username}`;
+  const selected = accounts.find((row) => `${row.role}:${row.username}` === state.accountPick) || admins[0] || accounts[0] || {};
+  const options = accounts.map((row) => {
+    const value = `${row.role}:${row.username}`;
+    const label = row.role === "admin" && row.name ? `${row.role} · ${row.username} · ${row.name}` : `${row.role} · ${row.username}`;
+    return `<option value="${escapeAttr(value)}" ${value === `${selected.role}:${selected.username}` ? "selected" : ""}>${escapeHtml(label)}</option>`;
+  }).join("");
   const empty = state.accountError
     ? "Accounts did not load"
     : (state.accountsLoaded ? "No accounts are stored" : "Loading accounts");
   const problem = state.accountError ? `<p class="form-error">${escapeHtml(state.accountError)}</p>` : "";
+  const current = selected.username
+    ? `<p class="muted">Current account id ${escapeHtml(selected.id || "—")}. Current name ${escapeHtml(selected.name || selected.username)}. Current user id ${escapeHtml(selected.username)}.</p>`
+    : "";
   return `<section class="panel">
     <h2>User ids and passwords</h2>
     <p class="muted">Change an admin name, login id, and password on the same account. The account id, votes, counts, and history stay with that account. Leave the password blank to keep the current one.</p>
     ${problem}
+    ${current}
     <form id="accountForm" class="grid">
       <label>Account<select name="account">${options || `<option value="">${escapeHtml(empty)}</option>`}</select></label>
-      <label>New name<input name="name" placeholder="Admin display name. Leave blank to keep it." /></label>
-      <label>New user id<input name="newUsername" placeholder="Leave blank to keep the current id" /></label>
+      <label>Name<input name="name" value="${escapeAttr(selected.name || "")}" placeholder="Admin display name" /></label>
+      <label>User id<input name="newUsername" value="${escapeAttr(selected.username || "")}" placeholder="Login id" /></label>
       <label>New password<input name="password" type="password" placeholder="Leave blank to keep the current password" /></label>
       <button type="submit">Save admin</button>
     </form>
@@ -961,18 +972,21 @@ async function saveAccount(event) {
     });
     state.accounts = saved.accounts || [];
     state.accountError = "";
+    const nextUsername = String(form.get("newUsername") || "").trim() || username;
+    state.accountPick = `${role}:${nextUsername}`;
+    if (state.profileUser === username) state.profileUser = nextUsername;
     state.audit = (await api("/accounts/history")).history || [];
     if (state.actionDetail) {
       const wanted = String(state.actionDetail.username || "");
       const admin = (state.accounts || []).find((row) => row.role === "admin" && (row.username === wanted || (row.previousUsernames || []).includes(wanted)));
-      const username = admin ? admin.username : wanted;
+      const current = admin ? admin.username : wanted;
       const kind = String(state.actionDetail.kind || "");
-      if (username && kind) {
-        state.actionDetail = await api(`/accounts/actions?username=${encodeURIComponent(username)}&kind=${encodeURIComponent(kind)}`);
+      if (current && kind) {
+        state.actionDetail = await api(`/accounts/actions?username=${encodeURIComponent(current)}&kind=${encodeURIComponent(kind)}`);
       }
     }
+    await refresh();
     showNotice("Login updated.");
-    render();
   } catch (error) {
     showNotice(explain(error));
   }
@@ -1002,7 +1016,7 @@ async function saveProfile(event) {
     });
     state.accounts = saved.accounts || [];
     state.accountError = "";
-    state.audit = (await api("/accounts/history")).history || [];
+    await loadAccounts();
     showNotice("Profile saved. The user id and password were not changed.");
     render();
   } catch (error) {
@@ -1037,6 +1051,13 @@ function bindAdminForms() {
       });
     }
   }
+  const account = form && form.querySelector('select[name="account"]');
+  if (account) {
+    account.addEventListener("change", () => {
+      state.accountPick = account.value;
+      render();
+    });
+  }
 }
 
 function renderApprovals() {
@@ -1053,7 +1074,9 @@ function renderApprovals() {
         <thead><tr><th>Application</th><th>Status</th><th>Votes</th><th>Mismatches</th><th></th></tr></thead>
         <tbody>${rows.map(approvalRow).join("")}</tbody>
       </table></div>` : `<p class="muted">No mismatch is waiting.</p>`}
-    </section>`;
+    </section>
+    ${state.role === "superadmin" ? accountEditor() + profileEditor() : ""}`;
+  if (state.role === "superadmin") bindAdminForms();
 }
 
 function approvalRow(item) {
