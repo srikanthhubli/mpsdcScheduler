@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import ContextVar
 
 from schedulermp.bundle import Bundle
+from schedulermp.timing import submit_copied
 from schedulermp.chain import tx_id
 from schedulermp.compare import (
     align_transferee,
@@ -89,7 +90,7 @@ class SyncService:
 
         workers = max(1, self.settings.phase1_concurrency)
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(fetch, number) for number in numbers]
+            futures = [submit_copied(pool, fetch, number) for number in numbers]
             for future in as_completed(futures):
                 try:
                     number, payload = future.result()
@@ -105,8 +106,8 @@ class SyncService:
         bundle = Bundle(application_id)
         # These two TDR reads do not depend on each other. Waiting for them one after the other doubles the verify time.
         with ThreadPoolExecutor(max_workers=2) as pool:
-            generating = pool.submit(self._fetch, "generating", application_id, lambda: self.tdr.generating_by_application(application_id))
-            application = pool.submit(self._fetch, "application", application_id, lambda: self.tdr.application_detail(application_id))
+            generating = submit_copied(pool, self._fetch, "generating", application_id, lambda: self.tdr.generating_by_application(application_id))
+            application = submit_copied(pool, self._fetch, "application", application_id, lambda: self.tdr.application_detail(application_id))
             for payload in (generating.result(), application.result()):
                 if payload is not None:
                     bundle.absorb(payload)
@@ -145,7 +146,7 @@ class SyncService:
             return
         workers = max(1, min(8, len(jobs)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(self._fetch, label, bundle.application_id, fetch) for label, fetch in jobs]
+            futures = [submit_copied(pool, self._fetch, label, bundle.application_id, fetch) for label, fetch in jobs]
             for future in futures:
                 payload = future.result()
                 if payload is not None:

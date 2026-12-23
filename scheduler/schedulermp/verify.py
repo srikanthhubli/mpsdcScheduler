@@ -24,6 +24,7 @@ from schedulermp.compare import (
 )
 from schedulermp.http_client import is_missing
 from schedulermp.pipeline import SyncService, _chain_read
+from schedulermp.timing import start_clock, stop_clock, submit_copied
 
 log = logging.getLogger("schedulermp.verify")
 
@@ -34,12 +35,14 @@ def verify_application(service: SyncService, application_id: str) -> dict:
     started_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     if not application_id:
         return _finish(started, started_at, _done(False, "", "FAILED", "applicationId is required", []))
+    clock, token = start_clock(application_id)
     log.info("verify %s started at %s", application_id, started_at)
     log.info("verify %s loading TDR", application_id)
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            bundle_future = pool.submit(service.load_bundle, application_id, [], [], False)
-            chain_future = pool.submit(
+            bundle_future = submit_copied(pool, service.load_bundle, application_id, [], [], False)
+            chain_future = submit_copied(
+                pool,
                 service.chain.get,
                 "/Agency/GetApplicationDetails",
                 {"applicationid": application_id},
@@ -48,10 +51,10 @@ def verify_application(service: SyncService, application_id: str) -> dict:
             chain_status, chain_body = chain_future.result()
     except Exception as exc:
         log.warning("verify %s could not read TDR: %s", application_id, exc)
-        return _finish(started, started_at, _done(False, application_id, "FAILED", str(exc), []))
+        return _finish(started, started_at, _done(False, application_id, "FAILED", str(exc), []), clock, token)
     if not bundle.generating:
         log.info("verify %s NOT_FOUND: no generating area", application_id)
-        return _finish(started, started_at, _done(False, application_id, "NOT_FOUND", "TDR has no generating area for this application.", []))
+        return _finish(started, started_at, _done(False, application_id, "NOT_FOUND", "TDR has no generating area for this application.", []), clock, token)
     if not bundle.drcs:
         certificates = _chain_certificates(chain_body)
         if certificates:
@@ -67,8 +70,10 @@ def verify_application(service: SyncService, application_id: str) -> dict:
     log.info("verify %s comparing generating area", application_id)
     if is_missing(chain_status, chain_body):
         log.info("verify %s NOT_FOUND: application is not on the blockchain", application_id)
-        return _finish(started, started_at, _done(True, application_id, "NOT_FOUND", "Application is not on the blockchain.", []))
+        return _finish(started, started_at, _done(True, application_id, "NOT_FOUND", "Application is not on the blockchain.", []), clock, token)
 
+    compare_ms = 0
+    compare_started = time.perf_counter()
     mismatches.extend(
         _fields(
             "GENERATING_AREA",
@@ -77,12 +82,14 @@ def verify_application(service: SyncService, application_id: str) -> dict:
             compared=compared,
         )
     )
+    compare_ms += int((time.perf_counter() - compare_started) * 1000)
     by_certificate: dict[str, list] = {}
     for drc in bundle.drcs:
         number = _certificate(drc)
         if number:
             by_certificate.setdefault(number, []).append(drc)
     owner_reads, drc_reads = _chain_reads(service, application_id, bundle.owners, list(by_certificate))
+    compare_started = time.perf_counter()
     for index, owner in enumerate(bundle.owners, 1):
         owner_id = _owner(owner)
         log.info("verify %s owner %s of %s (%s)", application_id, index, len(bundle.owners), owner_id)
@@ -114,15 +121,17 @@ def verify_application(service: SyncService, application_id: str) -> dict:
         wanted = drc_owner(chosen) or _owner(chain_row)
         aligned = align_transferee(chosen, chain_row)
         mismatches.extend(_fields("DRC", drc_canonical(aligned), drc_canonical(chain_row, stored=True), wanted, number, compared=compared))
+    compare_ms += int((time.perf_counter() - compare_started) * 1000)
+    clock.compare_ms = compare_ms
     if mismatches:
         log.info("verify %s MISMATCH %s field(s)", application_id, len(mismatches))
         payload = _done(True, application_id, "MISMATCH", "Blockchain data mismatch detected.", mismatches)
         payload["compared"] = compared
-        return _finish(started, started_at, payload)
+        return _finish(started, started_at, payload, clock, token)
     log.info("verify %s MATCH", application_id)
     payload = _done(True, application_id, "MATCH", "All blockchain-managed fields match.", [])
     payload["compared"] = compared
-    return _finish(started, started_at, payload)
+    return _finish(started, started_at, payload, clock, token)
 
 
 def _chain_reads(service: SyncService, application_id: str, owners: list, certificates: list[str]) -> tuple[dict, dict]:
@@ -135,7 +144,8 @@ def _chain_reads(service: SyncService, application_id: str, owners: list, certif
         return owner_reads, drc_reads
     with ThreadPoolExecutor(max_workers=workers) as pool:
         owner_futures = [
-            pool.submit(
+            submit_copied(
+                pool,
                 _chain_read,
                 service.chain,
                 "get_owner",
@@ -147,7 +157,8 @@ def _chain_reads(service: SyncService, application_id: str, owners: list, certif
             for owner_id in owner_ids
         ]
         drc_futures = {
-            number: pool.submit(
+            number: submit_copied(
+                pool,
                 _chain_read,
                 service.chain,
                 "get_drc",
@@ -241,15 +252,23 @@ def _done(success: bool, application_id: str, status: str, message: str, mismatc
     return payload
 
 
-def _finish(started: float, started_at: str, payload: dict) -> dict:
+def _finish(started: float, started_at: str, payload: dict, clock=None, token=None) -> dict:
     finished_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     elapsed_ms = int((time.perf_counter() - started) * 1000)
+    if clock is not None:
+        payload["_timings"] = clock.snapshot()
+    if token is not None:
+        stop_clock(token)
+    timings = payload.get("_timings") or {}
     log.info(
-        "verify %s finished at %s status=%s elapsed_ms=%s started_at=%s",
+        "verify %s finished at %s status=%s elapsed_ms=%s tdr_ms=%s chain_ms=%s compare_ms=%s started_at=%s",
         payload.get("applicationId") or "",
         finished_at,
         payload.get("status") or "",
         elapsed_ms,
+        timings.get("tdr_ms", 0),
+        timings.get("chain_ms", 0),
+        timings.get("compare_ms", 0),
         started_at,
     )
     return payload

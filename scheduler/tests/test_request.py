@@ -52,6 +52,43 @@ class RequestShapeTests(unittest.TestCase):
         self.assertEqual(_fail_status(OSError(-2, "Name or service not known")), "DNS")
         self.assertEqual(_fail_status("timed out"), "TIMEOUT")
 
+    def test_verify_row_keeps_time_and_elapsed_columns(self):
+        from schedulermp.dailylog import VERIFY_HEADER, format_verify_row
+
+        row = format_verify_row(
+            "2026-12-23 10:49:01",
+            "TDR202611412829445",
+            "VERIFY",
+            "",
+            "MISMATCH",
+            "",
+            12000,
+            18000,
+            4,
+            38370,
+        )
+        self.assertIn("time", VERIFY_HEADER)
+        self.assertIn("tdr_ms", VERIFY_HEADER)
+        self.assertIn("chain_ms", VERIFY_HEADER)
+        self.assertIn("compare_ms", VERIFY_HEADER)
+        self.assertIn("elapsed_ms", VERIFY_HEADER)
+        self.assertTrue(row.startswith("2026-12-23 10:49:01"))
+        self.assertIn("TDR202611412829445", row)
+        self.assertIn("   12000", row)
+        self.assertIn("   18000", row)
+        self.assertIn("         4", row)
+        self.assertIn("     38370", row)
+        call = format_verify_row(
+            "2026-12-23 10:49:01",
+            "TDR202611412829445",
+            "CALL",
+            "TDR",
+            "GET /GetGeneratingApplicationByApplicationID 200",
+            6100,
+        )
+        self.assertIn("TDR", call)
+        self.assertIn("    6100", call)
+
     def test_gateway_html_does_not_stay_in_the_error(self):
         text = error_text("<html><title>403 Forbidden</title><body>Forbidden</body></html>")
         self.assertNotIn("<html", text.lower())

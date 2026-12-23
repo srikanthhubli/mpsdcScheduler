@@ -173,13 +173,16 @@ class SchedulerApp:
             application_id = str(row.get("application_id") or row.get("applicationid") or "")
             if not application_id:
                 continue
+            started = time.perf_counter()
             result = verify_application(self.sync, application_id)
             compared = result.pop("compared", None)
+            timings = result.pop("_timings", None)
             self.store.save_check(application_id, result)
             queued = dict(result)
             if compared is not None:
                 queued["compared"] = compared
             self.record_mismatch(queued)
+            self._write_verify_timing(application_id, result, int((time.perf_counter() - started) * 1000), timings)
             if result.get("status") == "MISMATCH":
                 mismatches += 1
         self.store.save_check("_nightly", {"applicationId": "_nightly", "status": "DONE", "checked_at": stamp, "mismatches": mismatches})
@@ -334,6 +337,7 @@ class SchedulerApp:
         started = time.perf_counter()
         result = verify_application(self.sync, application_id)
         compared = result.pop("compared", None)
+        timings = result.pop("_timings", None)
         if result.get("applicationId"):
             self.store.save_check(result["applicationId"], result)
             queued = dict(result)
@@ -342,13 +346,30 @@ class SchedulerApp:
             case = self.record_mismatch(queued)
             result = self._verify_queue_view(result, case)
         elapsed_ms = int((time.perf_counter() - started) * 1000)
+        application = result.get("applicationId") or application_id
+        self._write_verify_timing(application, result, elapsed_ms, timings)
         log.info(
-            "verify response %s status=%s elapsed_ms=%s",
-            result.get("applicationId") or application_id,
+            "verify response %s status=%s elapsed_ms=%s tdr_ms=%s chain_ms=%s compare_ms=%s",
+            application,
             result.get("status") or "",
             elapsed_ms,
+            (timings or {}).get("tdr_ms", 0),
+            (timings or {}).get("chain_ms", 0),
+            (timings or {}).get("compare_ms", 0),
         )
         return result
+
+    def _write_verify_timing(self, application_id: str, result: dict, elapsed_ms: int, timings: dict | None) -> None:
+        from datetime import datetime
+        from schedulermp.dailylog import append_verify_timing
+
+        append_verify_timing(
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            application_id,
+            result.get("status") or "",
+            elapsed_ms,
+            timings,
+        )
 
     def _verify_queue_view(self, result: dict, case: dict | None) -> dict:
         """The verify response lists the same outstanding stored mismatches as the active queue."""
@@ -542,6 +563,7 @@ class SchedulerApp:
 
             latest = verify_application(self.sync, application_id)
             latest.pop("compared", None)
+            latest.pop("_timings", None)
         except Exception as exc:
             log.exception("approved correction %s could not re-read TDR", application_id)
             case["status"] = "COMMIT_FAILED"

@@ -61,6 +61,7 @@ chmod +x tdrctl
 ./tdrctl status
 ./tdrctl logs -f
 ./tdrctl logs --calls
+./tdrctl logs --verify
 ./tdrctl restart
 ./tdrctl stop
 ```
@@ -80,7 +81,7 @@ python3 -m unittest tests.test_sync
 
 `DRY_RUN=true` builds bodies and does not POST them. The full screen checks are in `../TESTING.md`.
 
-Each TDR and blockchain call is also written as one row in `data/logs/scheduler-YYYY-MM-DD-calls.log`. `dns_ms` is the name lookup, timed beside the HTTP call. `call_ms` is the HTTP time. `gap_ms` is the wait since the previous call finished. A DNS failure shows status `DNS`. `./tdrctl logs --calls` prints that table. `POST /verify` reads TDR and the blockchain application together, then returns the compare result while mismatch callbacks continue in the background. Each verify writes `started at`, `finished at`, and `elapsed_ms` in `data/logs/scheduler-YYYY-MM-DD.log`. A blank or never-stored blockchain value is not compared, is not a mismatch, and does not enter the approval queue. A later verify keeps every still-unresolved stored mismatch and adds any newly detected field to the same active queue entry.
+Each TDR and blockchain call is also written as one row in `data/logs/scheduler-YYYY-MM-DD-calls.log`. `time` is when the call finished. `dns_ms` is the name lookup, timed beside the HTTP call. `call_ms` is the HTTP time. `gap_ms` is the wait since the previous call finished. A DNS failure shows status `DNS`. `./tdrctl logs --calls` prints that table. Each `/verify` writes a `VERIFY` row and one `CALL` row per TDR or blockchain request in `data/logs/scheduler-YYYY-MM-DD-verify.log`. The summary columns are `tdr_ms`, `chain_ms`, `compare_ms`, and `elapsed_ms`. Each call row has `call_ms`. `./tdrctl logs --verify` prints that table. `POST /verify` reads TDR and the blockchain application together, then returns the compare result while mismatch callbacks continue in the background. A blank or never-stored blockchain value is not compared, is not a mismatch, and does not enter the approval queue. A later verify keeps every still-unresolved stored mismatch and adds any newly detected field to the same active queue entry.
 
 Postman: `postman/TDR-Scheduler.postman_collection.json`.
 

@@ -339,6 +339,10 @@ def _record_call(
     path = parsed.path or "/"
     if parsed.query:
         path = path + "?" + parsed.query
+    from schedulermp.timing import note_call
+
+    finished = time.monotonic()
+    note_call(service, method, path, call_ms, status, finished - (call_ms / 1000), finished)
     shown = detail
     if dns_ms >= 1000 and not shown:
         shown = "slow DNS"
