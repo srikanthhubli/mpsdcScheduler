@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -19,6 +20,8 @@ log = logging.getLogger("schedulermp.http")
 _call_lock = threading.Lock()
 _last_call_finished = 0.0
 _DNS_PROBE_SEC = 8
+_DNS_FAIL_WAIT_SEC = 0.2
+_PROXY_ENV = ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY")
 
 _SECRET_QUERY = ("key", "token", "password", "secret")
 
@@ -57,6 +60,24 @@ def _ssl_context() -> ssl.SSLContext:
     if legacy:
         context.options |= legacy
     return context
+
+
+def _proxy_in_use() -> bool:
+    return any(os.environ.get(name) for name in _PROXY_ENV)
+
+
+def _proxy_applies(url: str) -> bool:
+    if not _proxy_in_use():
+        return False
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return False
+    no_proxy = os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or ""
+    for item in no_proxy.split(","):
+        token = item.strip().lower().lstrip(".")
+        if token and (host == token or host.endswith("." + token)):
+            return False
+    return True
 
 
 class ApiError(Exception):
@@ -132,6 +153,7 @@ class HttpClient:
         self.headers = headers or {}
         self.name = name
         self._ssl = _ssl_context()
+        self._pool = _KeepAlivePool()
 
     def request(
         self,
@@ -161,49 +183,61 @@ class HttpClient:
             gap_ms = _gap_ms()
             dns_probe = _DnsProbe(url)
             call_started = time.monotonic()
-            req = urllib.request.Request(url, data=data, headers=headers, method=method)
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl) as resp:
-                    raw = resp.read().decode("utf-8")
-                    elapsed = int((time.monotonic() - call_started) * 1000)
-                    dns_ms, dns_error = dns_probe.result()
-                    if dns_error:
-                        log.warning("%s %s %s DNS %sms: %s", self.name, method, target, dns_ms, dns_error)
-                    _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(resp.status), dns_error)
-                    if not raw:
-                        log.info("%s %s %s %s %sms", self.name, method, target, resp.status, elapsed)
-                        return resp.status, {}
-                    try:
-                        parsed = json.loads(raw)
-                    except json.JSONDecodeError:
-                        log.warning("%s %s %s returned a body that is not JSON", self.name, method, target)
-                        raise ApiError(
-                            resp.status,
-                            f"{self.name} returned a body that is not JSON",
-                            {"error": raw[:500]},
-                            False,
-                        )
-                    log.info("%s %s %s %s %sms dns %sms", self.name, method, target, resp.status, elapsed, dns_ms)
-                    return resp.status, parsed
+                status, raw = self._open(method, url, data, headers)
+                elapsed = int((time.monotonic() - call_started) * 1000)
+                dns_ms, dns_error = dns_probe.result()
+                if status >= 400:
+                    parsed = _parse_body(raw)
+                    retryable = status in {429, 500, 502, 503, 504}
+                    detail = error_text(parsed) or str(status)
+                    expected = is_duplicate(status, parsed) or is_missing(status, parsed)
+                    if retryable and not expected and attempt < retries:
+                        attempt += 1
+                        _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(status), f"retry {attempt}: {detail}")
+                        log.info("%s %s %s HTTP %s, retry %s: %s", self.name, method, target, status, attempt, detail)
+                        time.sleep(min(2 ** attempt, 8))
+                        continue
+                    _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(status), detail)
+                    if expected:
+                        log.debug("%s %s %s HTTP %s: %s", self.name, method, target, status, detail)
+                    else:
+                        log.warning("%s %s %s HTTP %s: %s", self.name, method, target, status, detail)
+                    raise ApiError(status, f"{self.name} HTTP {status}: {detail}", parsed, retryable)
+                if dns_error:
+                    log.warning("%s %s %s DNS %sms: %s", self.name, method, target, dns_ms, dns_error)
+                _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(status), dns_error)
+                if not raw:
+                    log.info("%s %s %s %s %sms", self.name, method, target, status, elapsed)
+                    return status, {}
+                try:
+                    parsed = json.loads(raw)
+                except json.JSONDecodeError:
+                    log.warning("%s %s %s returned a body that is not JSON", self.name, method, target)
+                    raise ApiError(
+                        status,
+                        f"{self.name} returned a body that is not JSON",
+                        {"error": raw[:500]},
+                        False,
+                    )
+                log.info("%s %s %s %s %sms dns %sms", self.name, method, target, status, elapsed, dns_ms)
+                return status, parsed
+            except ApiError:
+                raise
             except urllib.error.HTTPError as exc:
                 raw = exc.read().decode("utf-8", errors="replace")
-                try:
-                    parsed = json.loads(raw) if raw else {}
-                except json.JSONDecodeError:
-                    parsed = {"error": raw[:500]}
+                parsed = _parse_body(raw)
                 retryable = exc.code in {429, 500, 502, 503, 504}
                 detail = error_text(parsed) or str(exc.reason)
                 expected = is_duplicate(exc.code, parsed) or is_missing(exc.code, parsed)
+                elapsed = int((time.monotonic() - call_started) * 1000)
+                dns_ms, dns_error = dns_probe.result()
                 if retryable and not expected and attempt < retries:
                     attempt += 1
-                    elapsed = int((time.monotonic() - call_started) * 1000)
-                    dns_ms, dns_error = dns_probe.result()
                     _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(exc.code), f"retry {attempt}: {detail}")
                     log.info("%s %s %s HTTP %s, retry %s: %s", self.name, method, target, exc.code, attempt, detail)
                     time.sleep(min(2 ** attempt, 8))
                     continue
-                elapsed = int((time.monotonic() - call_started) * 1000)
-                dns_ms, dns_error = dns_probe.result()
                 _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(exc.code), detail)
                 if expected:
                     log.debug("%s %s %s HTTP %s: %s", self.name, method, target, exc.code, detail)
@@ -212,7 +246,7 @@ class HttpClient:
                 raise ApiError(exc.code, f"{self.name} HTTP {exc.code}: {detail}", parsed, retryable) from exc
             except urllib.error.URLError as exc:
                 elapsed = int((time.monotonic() - call_started) * 1000)
-                dns_ms, dns_error = dns_probe.result()
+                dns_ms, dns_error = dns_probe.result(wait=True)
                 fail = "DNS" if dns_error else _fail_status(exc.reason)
                 _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, fail, str(exc.reason))
                 if attempt < retries:
@@ -222,10 +256,10 @@ class HttpClient:
                     continue
                 log.warning("%s %s %s connection failed: %s", self.name, method, target, exc.reason)
                 raise ApiError(0, f"{self.name} connection failed: {exc.reason}", None, True) from exc
-            except (TimeoutError, ConnectionError, OSError) as exc:
+            except (TimeoutError, ConnectionError, OSError, http.client.HTTPException) as exc:
                 # A reset while reading the status line is not an HTTPError or URLError.
                 elapsed = int((time.monotonic() - call_started) * 1000)
-                dns_ms, dns_error = dns_probe.result()
+                dns_ms, dns_error = dns_probe.result(wait=True)
                 fail = "DNS" if dns_error else _fail_status(exc)
                 _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, fail, str(exc))
                 if attempt < retries:
@@ -235,6 +269,90 @@ class HttpClient:
                     continue
                 log.warning("%s %s %s connection failed: %s", self.name, method, target, exc)
                 raise ApiError(0, f"{self.name} connection failed: {exc}", None, True) from exc
+
+    def _open(self, method: str, url: str, data: bytes | None, headers: dict[str, str]) -> tuple[int, str]:
+        if _proxy_applies(url):
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl) as resp:
+                return resp.status, resp.read().decode("utf-8")
+        return self._pool.request(method, url, data, headers, self.timeout, self._ssl)
+
+
+class _KeepAlivePool:
+    """Reuse one HTTP connection per thread. urllib opens a new TLS session on every call."""
+
+    def __init__(self):
+        self._local = threading.local()
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        data: bytes | None,
+        headers: dict[str, str],
+        timeout: int,
+        context: ssl.SSLContext,
+    ) -> tuple[int, str]:
+        try:
+            return self._once(method, url, data, headers, timeout, context)
+        except (BrokenPipeError, ConnectionResetError, http.client.RemoteDisconnected, http.client.CannotSendRequest):
+            self.close()
+            return self._once(method, url, data, headers, timeout, context)
+
+    def close(self) -> None:
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+        self._local.conn = None
+        self._local.key = None
+
+    def _once(
+        self,
+        method: str,
+        url: str,
+        data: bytes | None,
+        headers: dict[str, str],
+        timeout: int,
+        context: ssl.SSLContext,
+    ) -> tuple[int, str]:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname or ""
+        scheme = parsed.scheme or "https"
+        port = parsed.port or (443 if scheme == "https" else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path = path + "?" + parsed.query
+        key = (scheme, host, port)
+        conn = getattr(self._local, "conn", None)
+        if conn is None or getattr(self._local, "key", None) != key:
+            self.close()
+            if scheme == "https":
+                conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
+            else:
+                conn = http.client.HTTPConnection(host, port, timeout=timeout)
+            self._local.conn = conn
+            self._local.key = key
+        else:
+            conn.timeout = timeout
+        send_headers = dict(headers)
+        send_headers["Connection"] = "keep-alive"
+        conn.request(method, path, body=data, headers=send_headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8")
+        status = resp.status
+        if resp.will_close:
+            self.close()
+        return status, raw
+
+
+def _parse_body(raw: str) -> Any:
+    try:
+        return json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        return {"error": raw[:500]}
 
 
 class _DnsProbe:
@@ -260,8 +378,14 @@ class _DnsProbe:
         except OSError as exc:
             self._result["error"] = str(exc)
 
-    def result(self) -> tuple[int, str]:
-        self._worker.join(_DNS_PROBE_SEC)
+    def result(self, wait: bool = False) -> tuple[int, str]:
+        # A finished HTTP call must not wait on the probe. The old 8s join added
+        # that wait to every request when the lookup was slow.
+        if wait:
+            self._worker.join(_DNS_FAIL_WAIT_SEC)
+        elif self._worker.is_alive():
+            elapsed = int((time.monotonic() - self._started) * 1000)
+            return elapsed, ""
         elapsed = int((time.monotonic() - self._started) * 1000)
         if self._worker.is_alive():
             return elapsed, "DNS lookup timed out"
@@ -270,7 +394,7 @@ class _DnsProbe:
 
 def _dns_ms(url: str) -> tuple[int, str]:
     """Time a name lookup. The addresses are not used to open the connection."""
-    return _DnsProbe(url).result()
+    return _DnsProbe(url).result(wait=True)
 
 
 def _fail_status(reason: Any) -> str:

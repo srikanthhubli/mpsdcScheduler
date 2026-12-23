@@ -89,6 +89,60 @@ class RequestShapeTests(unittest.TestCase):
         self.assertIn("TDR", call)
         self.assertIn("    6100", call)
 
+    def test_dns_probe_does_not_block_a_finished_http_call(self):
+        import time
+        from schedulermp.http_client import _DnsProbe
+
+        probe = _DnsProbe("http://127.0.0.1/")
+        started = time.monotonic()
+        dns_ms, error = probe.result()
+        waited = time.monotonic() - started
+        self.assertLess(waited, 0.2)
+        self.assertGreaterEqual(dns_ms, 0)
+        self.assertEqual(error, "")
+
+    def test_keep_alive_reuses_one_connection(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from schedulermp.http_client import HttpClient
+
+        hits = {"n": 0, "connections": 0}
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                hits["n"] += 1
+                body = b'{"ok": true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        original = server.get_request
+
+        def counted():
+            hits["connections"] += 1
+            return original()
+
+        server.get_request = counted
+        thread = __import__("threading").Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            client = HttpClient(f"http://127.0.0.1:{server.server_address[1]}", 5, name="TEST")
+            self.assertEqual(client.request("GET", "/one", retries=0)[0], 200)
+            self.assertEqual(client.request("GET", "/two", retries=0)[0], 200)
+            client._pool.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(hits["n"], 2)
+        self.assertEqual(hits["connections"], 1)
+
     def test_gateway_html_does_not_stay_in_the_error(self):
         text = error_text("<html><title>403 Forbidden</title><body>Forbidden</body></html>")
         self.assertNotIn("<html", text.lower())

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import urllib.parse
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 from schedulermp.config import Settings
 from schedulermp.http_client import ApiError, HttpClient, error_text, is_duplicate, is_missing
+from schedulermp.timing import submit_copied
 
 log = logging.getLogger("schedulermp.chain")
 
@@ -29,32 +31,37 @@ class ChainClient:
 
     def get_drc(self, certificate_no: str) -> tuple[int, dict, str]:
         """Legacy GetDRCDetails keeps owner_from and owner_to. The v1.4 read omits them."""
-        legacy = "GET /Agency/GetDRCDetails"
-        status, body = self.get("/Agency/GetDRCDetails", {"certificateNumber": certificate_no})
-        if status < 400 and not is_missing(status, body):
-            return status, body, legacy
         encoded = urllib.parse.quote(certificate_no, safe="/")
+        legacy = "GET /Agency/GetDRCDetails"
         current = "GET /api/tdr/drcs/{certificateNo}"
-        status, body = self.get(f"/api/tdr/drcs/{encoded}", {})
-        if is_missing(status, body):
-            return status, body, f"{legacy}, {current}"
-        return status, body, current
+        legacy_read, current_read = _read_together(
+            self,
+            ("/Agency/GetDRCDetails", {"certificateNumber": certificate_no}),
+            (f"/api/tdr/drcs/{encoded}", {}),
+        )
+        if _usable(legacy_read):
+            return legacy_read[0], legacy_read[1], legacy
+        if _usable(current_read):
+            return current_read[0], current_read[1], current
+        status, body = _missing_or_error(legacy_read, current_read)
+        return status, body, f"{legacy}, {current}"
 
     def get_owner(self, owner_id: str, application_id: str) -> tuple[int, dict, str]:
         """GET /api/tdr/owners/{ownerId}, then legacy GetOwnerDetails."""
         encoded = urllib.parse.quote(str(owner_id), safe="")
         current = "GET /api/tdr/owners/{ownerId}"
-        status, body = self.get(f"/api/tdr/owners/{encoded}", {})
-        if status < 400 and not is_missing(status, body):
-            return status, body, current
         legacy = "GET /Agency/GetOwnerDetails"
-        status, body = self.get(
-            "/Agency/GetOwnerDetails",
-            {"owner_id": owner_id, "applicationid": application_id},
+        current_read, legacy_read = _read_together(
+            self,
+            (f"/api/tdr/owners/{encoded}", {}),
+            ("/Agency/GetOwnerDetails", {"owner_id": owner_id, "applicationid": application_id}),
         )
-        if is_missing(status, body):
-            return status, body, f"{current}, {legacy}"
-        return status, body, legacy
+        if _usable(current_read):
+            return current_read[0], current_read[1], current
+        if _usable(legacy_read):
+            return legacy_read[0], legacy_read[1], legacy
+        status, body = _missing_or_error(current_read, legacy_read)
+        return status, body, f"{current}, {legacy}"
 
     def get(self, path: str, params: dict | None = None) -> tuple[int, dict]:
         query = {**(params or {}), **self._target()}
@@ -130,6 +137,37 @@ class ChainClient:
             "appVersion": "1.0.0",
             "remarks": "TDR phase sync",
         }
+
+
+def _read_together(chain: "ChainClient", first: tuple, second: tuple) -> tuple:
+    """Read the primary and fallback endpoints together so a miss does not add another wait."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_future = submit_copied(pool, _safe_get, chain, first[0], first[1])
+        second_future = submit_copied(pool, _safe_get, chain, second[0], second[1])
+        return first_future.result(), second_future.result()
+
+
+def _safe_get(chain: "ChainClient", path: str, params: dict) -> tuple:
+    try:
+        status, body = chain.get(path, params)
+        return status, body, None
+    except ApiError as exc:
+        return exc.status or 0, exc.body if isinstance(exc.body, dict) else {"error": exc.message}, exc
+
+
+def _usable(read: tuple) -> bool:
+    status, body, error = read
+    return error is None and status < 400 and not is_missing(status, body)
+
+
+def _missing_or_error(first: tuple, second: tuple) -> tuple[int, dict]:
+    for status, body, error in (first, second):
+        if error is None and is_missing(status, body):
+            return status, body
+    for _status, _body, error in (first, second):
+        if error is not None:
+            raise error
+    return first[0], first[1]
 
 
 def _application_record(body: dict) -> dict:

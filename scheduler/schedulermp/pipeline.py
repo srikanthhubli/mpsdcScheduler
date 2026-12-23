@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import ContextVar
 
@@ -75,32 +76,35 @@ class SyncService:
         self.chain = chain
         self.store = store
         self._index = None
-        self._index_lock_built = False
+        self._index_lock = threading.Lock()
 
     def certificate_index(self) -> dict[str, dict]:
         if self._index is not None:
             return self._index
-        log.info("loading certificate number list")
-        numbers = self.tdr.certificate_numbers()
-        index: dict[str, dict] = {}
-        log.info("building certificate index for %s certificate(s)", len(numbers))
+        with self._index_lock:
+            if self._index is not None:
+                return self._index
+            log.info("loading certificate number list")
+            numbers = self.tdr.certificate_numbers()
+            index: dict[str, dict] = {}
+            log.info("building certificate index for %s certificate(s)", len(numbers))
 
-        def fetch(number: str):
-            return number, self.tdr.drc_by_certificate(number)
+            def fetch(number: str):
+                return number, self.tdr.drc_by_certificate(number)
 
-        workers = max(1, self.settings.phase1_concurrency)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [submit_copied(pool, fetch, number) for number in numbers]
-            for future in as_completed(futures):
-                try:
-                    number, payload = future.result()
-                except ApiError as exc:
-                    log.warning("certificate index skip: %s", exc.message)
-                    continue
-                index[number] = payload
-        self._index = index
-        log.info("certificate index ready: %s of %s", len(index), len(numbers))
-        return index
+            workers = max(1, self.settings.phase1_concurrency)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [submit_copied(pool, fetch, number) for number in numbers]
+                for future in as_completed(futures):
+                    try:
+                        number, payload = future.result()
+                    except ApiError as exc:
+                        log.warning("certificate index skip: %s", exc.message)
+                        continue
+                    index[number] = payload
+            self._index = index
+            log.info("certificate index ready: %s of %s", len(index), len(numbers))
+            return index
 
     def load_bundle(self, application_id: str, owner_ids: list[str], certificate_nos: list[str], scan_certs: bool) -> Bundle:
         bundle = Bundle(application_id)
@@ -124,20 +128,31 @@ class SyncService:
             jobs.append((f"owner certificate {certificate_no}", lambda certificate_no=certificate_no: self.tdr.owner_by_certificate(certificate_no)))
         self._absorb_many(bundle, jobs)
         if scan_certs and not bundle.drcs:
-            log.info("application %s has no DRC rows, scanning the certificate index", application_id)
-            for payload in self.certificate_index().values():
-                if application_id in _application_ids(payload):
-                    bundle.absorb(payload)
+            self.scan_certificates(bundle)
+        bundle.application_id = bundle.resolved_application_id() or application_id
+        return bundle
+
+    def scan_certificates(self, bundle: Bundle) -> Bundle:
+        """Find DRC rows by certificate number. Reuse the bundle already loaded for this application."""
+        if bundle.drcs:
+            return bundle
+        application_id = bundle.application_id
+        log.info("application %s has no DRC rows, scanning the certificate index", application_id)
+        for payload in self.certificate_index().values():
+            if application_id in _application_ids(payload):
+                bundle.absorb(payload)
         bundle.application_id = bundle.resolved_application_id() or application_id
         return bundle
 
     def fill_certificates(self, bundle: Bundle, certificate_nos: list[str]) -> Bundle:
         jobs = []
+        need_owners = not bundle.owners
         for certificate_no in certificate_nos:
             if not certificate_no:
                 continue
             jobs.append((f"certificate {certificate_no}", lambda certificate_no=certificate_no: self.tdr.drc_by_certificate(certificate_no)))
-            jobs.append((f"owner certificate {certificate_no}", lambda certificate_no=certificate_no: self.tdr.owner_by_certificate(certificate_no)))
+            if need_owners:
+                jobs.append((f"owner certificate {certificate_no}", lambda certificate_no=certificate_no: self.tdr.owner_by_certificate(certificate_no)))
         self._absorb_many(bundle, jobs)
         return bundle
 

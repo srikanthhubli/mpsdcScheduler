@@ -55,6 +55,9 @@ def verify_application(service: SyncService, application_id: str) -> dict:
     if not bundle.generating:
         log.info("verify %s NOT_FOUND: no generating area", application_id)
         return _finish(started, started_at, _done(False, application_id, "NOT_FOUND", "TDR has no generating area for this application.", []), clock, token)
+    if is_missing(chain_status, chain_body):
+        log.info("verify %s NOT_FOUND: application is not on the blockchain", application_id)
+        return _finish(started, started_at, _done(True, application_id, "NOT_FOUND", "Application is not on the blockchain.", []), clock, token)
     if not bundle.drcs:
         certificates = _chain_certificates(chain_body)
         if certificates:
@@ -62,15 +65,12 @@ def verify_application(service: SyncService, application_id: str) -> dict:
             service.fill_certificates(bundle, certificates)
         if not bundle.drcs:
             log.info("verify %s still has no DRC rows, scanning the certificate index", application_id)
-            bundle = service.load_bundle(application_id, [], [], True)
+            service.scan_certificates(bundle)
     log.info("verify %s loaded %s owner(s), %s DRC(s)", application_id, len(bundle.owners), len(bundle.drcs))
 
     mismatches: list[dict] = []
     compared: list[dict] = []
     log.info("verify %s comparing generating area", application_id)
-    if is_missing(chain_status, chain_body):
-        log.info("verify %s NOT_FOUND: application is not on the blockchain", application_id)
-        return _finish(started, started_at, _done(True, application_id, "NOT_FOUND", "Application is not on the blockchain.", []), clock, token)
 
     compare_ms = 0
     compare_started = time.perf_counter()

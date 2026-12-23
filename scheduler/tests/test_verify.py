@@ -54,10 +54,15 @@ class VerifyTests(unittest.TestCase):
                     return 404, {"error": "not found"}
                 return super().get(path, params)
 
-        result = verify_application(self.service(Missing()), "TDR202471184557197")
+        tdr = FakeTdr()
+        folder = tempfile.mkdtemp()
+        service = SyncService(settings(folder + "/state.json"), tdr, Missing(), StateStore(folder + "/state.json"))
+        result = verify_application(service, "TDR202471184557197")
         self.assertFalse(result["verified"])
         self.assertEqual(result["status"], "NOT_FOUND")
         self.assertNotIn("mismatches", result)
+        self.assertFalse(any(call[0] == "drc" for call in tdr.calls))
+        self.assertIsNone(service._index)
 
     def test_chain_certificate_numbers_are_read_from_the_application(self):
         from schedulermp.verify import _chain_certificates
