@@ -255,6 +255,10 @@ class ApprovalTests(unittest.TestCase):
         pending_other = admin_actions({"TDR2": other}, directory, "admin1", "pending")
         self.assertEqual(pending_other[0]["applicationId"], "TDR2")
         self.assertEqual(pending_other[0]["currentAdmin"], "admin1")
+        kept = update_login(updated, "admin", "F", "F", "", "Admin F")
+        self.assertEqual(kept["admins"][0]["password"], "secret")
+        self.assertEqual(kept["admins"][0]["name"], "Admin F")
+        self.assertEqual(kept["admins"][0]["id"], account_id)
 
     def test_a_later_verify_adds_the_new_mismatch_and_keeps_the_old_one(self):
         first, _rows = open_case(None, _value("200", "100"), "2026-12-23T00:00:00Z")

@@ -982,15 +982,18 @@ def make_handler(app: SchedulerApp):
                 self._json(200, {"accounts": accounts})
                 return
             if parsed.path == "/accounts/actions":
-                from schedulermp.approval import admin_actions
+                from schedulermp.approval import admin_actions, find_admin
 
                 account = self._session()
                 if account.get("role") != "superadmin":
                     raise PermissionError("Only the Super Admin can view admin action details")
                 username = str(query.get("username") or query.get("admin") or "").strip()
                 kind = str(query.get("kind") or "").strip().lower()
-                rows = admin_actions(app.store.cases(), app.login_directory(), username, kind)
-                self._json(200, {"status": "SUCCESS", "username": username, "kind": kind, "count": len(rows), "actions": rows})
+                directory = app.login_directory()
+                rows = admin_actions(app.store.cases(), directory, username, kind)
+                admin = find_admin(directory, username)
+                current = str((admin or {}).get("username") or username)
+                self._json(200, {"status": "SUCCESS", "username": current, "kind": kind, "count": len(rows), "actions": rows})
                 return
             if parsed.path in {"/audit", "/accounts/history"}:
                 from schedulermp.approval import admin_aliases, find_admin, history_entries

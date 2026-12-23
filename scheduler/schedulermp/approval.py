@@ -908,8 +908,8 @@ def update_login(directory: dict, role: str, username: str, new_username: str, p
     current = username.strip()
     renamed = (new_username or username).strip()
     secret = password.strip()
-    if not current or not renamed or not secret:
-        raise ValueError("username and password are required")
+    if not current or not renamed:
+        raise ValueError("username is required")
     updated = {
         "operator": dict(directory["operator"]),
         "superadmin": dict(directory["superadmin"]),
@@ -932,7 +932,10 @@ def update_login(directory: dict, role: str, username: str, new_username: str, p
             previous.append(current)
         match["previousUsernames"] = previous
     match["username"] = renamed
-    match["password"] = secret
+    if secret:
+        match["password"] = secret
+    elif not str(match.get("password") or "").strip():
+        raise ValueError("password is required")
     if role == "admin" and name is not None and str(name).strip():
         match["name"] = str(name).strip()
     return updated

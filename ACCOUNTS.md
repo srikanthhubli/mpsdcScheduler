@@ -44,9 +44,9 @@ Sees every vote, reason, and timestamp. Can reopen, return, or close a rejected 
 
 `POST /login` with `{ "username", "password" }` returns `token` and `role`. `role` is `operator`, `admin`, or `superadmin`.
 
-The Super Admin can change any of these user ids and passwords from the Approvals screen. The saved logins are stored in `scheduler/data/state.json` and are used instead of the environment values after the first save. Passwords are not returned by `GET /accounts`.
+The Super Admin can change any of these user ids and passwords from the Admins screen. The saved logins are stored in `scheduler/data/state.json` and are used instead of the environment values after the first save. Passwords are not returned by `GET /accounts`.
 
-`POST /accounts` with `{ "role", "username", "newUsername", "password" }` is Super Admin only. `username` is the current user id. `newUsername` can be the same, or blank, to keep it. `password` is the new password. For an admin, `name` can also be sent. The same account id is kept. Votes move to the new user id, earlier actions stay recorded under the old user id, and Accepted, Rejected, and Pending counts continue on that account. `GET /accounts/actions?username=admin1&kind=accepted` lists Application ID, current status, action performer, current admin, and date/time. `kind` is `accepted`, `rejected`, or `pending`.
+`POST /accounts` with `{ "role", "username", "newUsername", "password" }` is Super Admin only. `username` is the current user id. `newUsername` can be the same, or blank, to keep it. `password` can be blank to keep the current password. For an admin, `name` can also be sent. The same account id is kept. Votes move to the new user id, earlier actions stay recorded under the old user id, and Accepted, Rejected, and Pending counts continue on that account. `GET /accounts/actions?username=admin1&kind=accepted` lists Application ID, current status, action performer, current admin, and date/time. `kind` is `accepted`, `rejected`, or `pending`. After a rename, `username` can be the current or a previous user id.
 
 Send `Authorization: Bearer <token>` on later calls.
 
