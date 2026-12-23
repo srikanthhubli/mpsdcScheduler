@@ -801,19 +801,40 @@ function adminCounts() {
     <td><button type="button" class="count" data-count="rejected" data-user="${escapeAttr(row.username)}">${escapeHtml(row.rejected ?? 0)}</button></td>
     <td><button type="button" class="count" data-count="pending" data-user="${escapeAttr(row.username)}">${escapeHtml(row.pending ?? 0)}</button></td>
   </tr>`).join("");
-  const detailRows = ((detail && detail.actions) || []).map((row) => `<tr>
-    <td>${escapeHtml(row.applicationId || "")}</td>
-    <td>${escapeHtml(row.status || "")}</td>
-    <td>${escapeHtml(row.performedBy || "—")}</td>
-    <td>${escapeHtml(row.currentAdmin || "")}</td>
-    <td>${escapeHtml(row.at || "")}</td>
-  </tr>`).join("");
+  const detailCards = ((detail && detail.actions) || []).map((row) => {
+    const original = row.originallyPerformedBy || row.performedBy || "";
+    const owner = row.accountOwner || row.currentAdmin || "";
+    const ownerName = row.currentAdminName && row.currentAdminName !== owner ? `${owner} · ${row.currentAdminName}` : owner;
+    const originalLabel = detail.kind === "pending"
+      ? "This admin has not accepted or rejected yet."
+      : `${detail.kind === "rejected" ? "Originally rejected by" : "Originally accepted by"}: ${original || "—"}`;
+    const timeLabel = detail.kind === "pending"
+      ? "Last update"
+      : (detail.kind === "rejected" ? "Original rejection date/time" : "Original acceptance date/time");
+    const historyRows = (row.history || []).map((event) => `<tr>
+      <td>${escapeHtml(event.at || "")}</td>
+      <td>${escapeHtml(event.performedBy || event.by || "")}</td>
+      <td>${escapeHtml(event.currentOwner || "")}</td>
+      <td>${escapeHtml(event.action || "")}</td>
+      <td>${escapeHtml(event.cycle || "")}</td>
+      <td>${escapeHtml(event.reason || "—")}</td>
+    </tr>`).join("");
+    return `<article class="action-card">
+      <h4>${escapeHtml(row.applicationId || "")}</h4>
+      <p>Current application status: ${escapeHtml(row.status || "")}</p>
+      <p>${escapeHtml(originalLabel)}</p>
+      <p>Current admin / account owner: ${escapeHtml(ownerName)}</p>
+      <p>${escapeHtml(timeLabel)}: ${escapeHtml(row.at || "—")}</p>
+      <h5>Complete approval history</h5>
+      ${historyRows ? `<div class="table-wrap"><table>
+        <thead><tr><th>Date/time</th><th>Performed by</th><th>Current account owner</th><th>Action</th><th>Cycle</th><th>Reason</th></tr></thead>
+        <tbody>${historyRows}</tbody>
+      </table></div>` : `<p class="muted">No accept or reject is recorded yet.</p>`}
+    </article>`;
+  }).join("");
   const detailBlock = detail
     ? `<h3>${escapeHtml(detail.username)} · ${escapeHtml(detail.kind)}</h3>
-      ${detailRows ? `<div class="table-wrap"><table>
-        <thead><tr><th>Application ID</th><th>Current status</th><th>Action performer</th><th>Current admin</th><th>Date/time</th></tr></thead>
-        <tbody>${detailRows}</tbody>
-      </table></div>` : `<p class="muted">No applications in this list.</p>`}`
+      ${detailCards || `<p class="muted">No applications in this list.</p>`}`
     : "";
   return `<section class="panel">
     <h2>Admin action counts</h2>

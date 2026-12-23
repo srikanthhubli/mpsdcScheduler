@@ -390,7 +390,7 @@
             {"key": "kind", "value": "accepted", "description": "accepted, rejected, or pending"}
           ]
         },
-        "description": "Super Admin only. Lists applications for one admin count. Each row has applicationId, status, performedBy, currentAdmin, at, and decision. After a rename, username can be the current or a previous user id."
+        "description": "Super Admin only. Lists applications for one admin count. Each row has applicationId, status, originallyPerformedBy, currentAdmin, accountOwner, at, decision, and history. history lists every accept and reject with performedBy, currentOwner, action, and date/time. After a rename, username can be the current or a previous user id."
       }
     },
     {

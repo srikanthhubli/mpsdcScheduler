@@ -62,6 +62,12 @@ button { cursor: pointer; background: var(--teal); color: white; border-color: v
 button.secondary { background: white; color: var(--ink); }
 button.count { height: auto; padding: 0; border: 0; background: none; color: var(--teal); text-decoration: underline; }
 h3 { margin: 16px 0 8px; font-size: 16px; }
+h4, h5 { margin: 12px 0 6px; font-size: 15px; }
+.action-card { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: white; }
+.action-card p { margin: 4px 0; }
+.action-card table { min-width: 0; }
+.action-card th, .action-card td { white-space: normal; }
+.action-card td:last-child, .action-card th:last-child { text-align: left; white-space: normal; }
 button:disabled { opacity: 0.45; cursor: default; }
 .form-error { margin: 0; color: var(--bad); font-size: 14px; }
 

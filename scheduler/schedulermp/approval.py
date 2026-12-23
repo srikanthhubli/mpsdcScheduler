@@ -711,6 +711,79 @@ def _history_actions(case: dict) -> list[dict]:
     return rows
 
 
+def _account_owner(directory: dict | None, username: str) -> str:
+    admin = find_admin(directory or {}, username)
+    if admin and admin.get("username"):
+        return str(admin.get("username"))
+    return str(username or "")
+
+
+def approval_history(case: dict, directory: dict | None = None) -> list[dict]:
+    """Every accept and reject on this application, including earlier versions and the original actor."""
+    rows = []
+    seen = set()
+
+    def add(event: dict, version=None) -> None:
+        action = str(event.get("action") or event.get("decision") or "")
+        if action not in {"ACCEPT", "REJECT"}:
+            return
+        by = str(event.get("by") or event.get("performedBy") or "")
+        at = str(event.get("at") or "")
+        cycle = event.get("cycle") or ""
+        stamp = (cycle, action, at, by, version or event.get("version") or "")
+        if stamp in seen:
+            return
+        seen.add(stamp)
+        rows.append(
+            {
+                "at": at,
+                "action": action,
+                "by": by,
+                "performedBy": by,
+                "currentOwner": _account_owner(directory, by),
+                "reason": event.get("reason") or "",
+                "cycle": cycle,
+                "version": version or event.get("version") or "",
+            }
+        )
+
+    for event in case.get("history") or []:
+        if isinstance(event, dict):
+            add(event, case.get("version"))
+    for version in case.get("versions") or []:
+        if not isinstance(version, dict):
+            continue
+        for event in version.get("history") or []:
+            if isinstance(event, dict):
+                add(event, version.get("version"))
+        for name, vote in (version.get("votes") or {}).items():
+            if isinstance(vote, dict):
+                add(
+                    {
+                        "action": vote.get("decision"),
+                        "by": vote.get("performedBy") or name,
+                        "at": vote.get("at"),
+                        "reason": vote.get("reason"),
+                        "cycle": version.get("cycle"),
+                    },
+                    version.get("version"),
+                )
+    for name, vote in (case.get("votes") or {}).items():
+        if isinstance(vote, dict):
+            add(
+                {
+                    "action": vote.get("decision"),
+                    "by": vote.get("performedBy") or name,
+                    "at": vote.get("at"),
+                    "reason": vote.get("reason"),
+                    "cycle": case.get("cycle"),
+                },
+                case.get("version"),
+            )
+    rows.sort(key=lambda row: (str(row.get("at") or ""), str(row.get("by") or "")))
+    return rows
+
+
 def admin_actions(cases: dict, directory: dict, username: str, kind: str) -> list[dict]:
     """Application rows for one admin. Accepted and rejected counts stay with the same account after a rename."""
     admin = find_admin(directory, username)
@@ -718,11 +791,27 @@ def admin_actions(cases: dict, directory: dict, username: str, kind: str) -> lis
         raise ValueError(f"No admin account named {username}")
     aliases = admin_aliases(admin)
     current = str(admin.get("username") or "")
+    current_name = str(admin.get("name") or current)
     wanted = str(kind or "").strip().lower()
     if wanted not in {"accepted", "rejected", "pending"}:
         raise ValueError("kind must be accepted, rejected, or pending")
     rows = []
     seen = set()
+
+    def detail(case: dict, performed_by: str, at: str, decision: str) -> dict:
+        return {
+            "applicationId": case.get("applicationId") or case.get("application_id") or "",
+            "status": case.get("status") or "",
+            "performedBy": performed_by,
+            "originallyPerformedBy": performed_by,
+            "currentAdmin": current,
+            "currentAdminName": current_name,
+            "accountOwner": current,
+            "at": at,
+            "decision": decision,
+            "history": approval_history(case, directory),
+        }
+
     for case in (cases or {}).values():
         if not isinstance(case, dict):
             continue
@@ -734,16 +823,7 @@ def admin_actions(cases: dict, directory: dict, username: str, kind: str) -> lis
             _key, vote = _vote_for(case.get("votes") or {}, aliases)
             if vote:
                 continue
-            rows.append(
-                {
-                    "applicationId": application_id,
-                    "status": status,
-                    "performedBy": "",
-                    "currentAdmin": current,
-                    "at": case.get("updatedAt") or case.get("openedAt") or "",
-                    "decision": "PENDING",
-                }
-            )
+            rows.append(detail(case, "", case.get("updatedAt") or case.get("openedAt") or "", "PENDING"))
             continue
         decision = "ACCEPT" if wanted == "accepted" else "REJECT"
         found_history = False
@@ -755,16 +835,7 @@ def admin_actions(cases: dict, directory: dict, username: str, kind: str) -> lis
             if stamp in seen:
                 continue
             seen.add(stamp)
-            rows.append(
-                {
-                    "applicationId": application_id,
-                    "status": status,
-                    "performedBy": event.get("by") or "",
-                    "currentAdmin": current,
-                    "at": event.get("at") or "",
-                    "decision": decision,
-                }
-            )
+            rows.append(detail(case, event.get("by") or "", event.get("at") or "", decision))
         if found_history:
             continue
         vote_groups = [(case.get("cycle") or 1, case.get("votes") or {})]
@@ -779,16 +850,7 @@ def admin_actions(cases: dict, directory: dict, username: str, kind: str) -> lis
             if stamp in seen:
                 continue
             seen.add(stamp)
-            rows.append(
-                {
-                    "applicationId": application_id,
-                    "status": status,
-                    "performedBy": vote.get("performedBy") or _key or "",
-                    "currentAdmin": current,
-                    "at": vote.get("at") or "",
-                    "decision": decision,
-                }
-            )
+            rows.append(detail(case, vote.get("performedBy") or _key or "", vote.get("at") or "", decision))
     rows.sort(key=lambda row: (row.get("at") or "", row.get("applicationId") or ""))
     return rows
 
