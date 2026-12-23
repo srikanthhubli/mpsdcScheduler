@@ -14,6 +14,7 @@ from schedulermp.compare import (
     describe_diffs,
     diff_maps,
     drc_parts,
+    is_blank,
     generating_parts,
     owner_parts,
     select_tdr_drc,
@@ -82,7 +83,7 @@ def verify_certificate(tdr, chain, certificate_no: str) -> dict:
             label = f"DRC owner {body.get('owner_id') or ''}".strip()
             owner_id = body.get("owner_id")
             expected, tdr_sources = drc_parts(body)
-            actual, chain_sources = drc_parts(chain_row)
+            actual, chain_sources = drc_parts(chain_row, stored=True)
             diffs = diff_maps(expected, actual, api, tdr_api, tdr_sources, chain_sources)
             records.append(_compared_record("DRC", label, diffs, tdr_api, api, owner_id=owner_id))
 
@@ -267,6 +268,8 @@ def phase1_case_results(results: list) -> list[dict]:
             stage = PHASE1_STAGES.get(item.get("kind") or "", "DRC_UPLOAD")
             owner = item.get("owner_id") or ""
             for diff in item.get("diffs") or []:
+                if is_blank(diff.get("blockchain")):
+                    continue
                 row = {
                     "stage": stage,
                     "field": diff.get("field") or "",
@@ -319,23 +322,13 @@ def phase1_callback_rows(results: list) -> list[dict]:
 
 
 def _missing_record(kind: str, label: str, received: str, tdr_api: str, blockchain_api: str, owner_id=None) -> dict:
+    """A record that has never been stored is not a mismatch and does not enter the approval queue."""
     return _record(
         kind,
         label,
-        "MISMATCH",
+        "NOT_ON_CHAIN",
         "missing on blockchain",
-        diffs=[{
-            "field": "record",
-            "tdr": received,
-            "blockchain": "",
-            "tdr_field": kind,
-            "tdr_received": received,
-            "tdr_api": tdr_api,
-            "blockchain_field": kind,
-            "blockchain_received": "",
-            "blockchain_api": blockchain_api,
-            "record": label,
-        }],
+        diffs=[],
         tdr_api=tdr_api,
         blockchain_api=blockchain_api,
         owner_id=owner_id,
@@ -367,9 +360,12 @@ def _bundle_result(records: list, application_id: str, flg: str, action: str, on
         status = "NOT_FOUND"
     else:
         status = "MATCH"
-    differed = [record for record in records if record["status"] != "MATCH"]
+    differed = [record for record in records if record["status"] not in {"MATCH", "NOT_ON_CHAIN"}]
+    missing = [record for record in records if record["status"] == "NOT_ON_CHAIN"]
     if differed:
         message = f"{len(differed)} of {len(records)} record(s) differ"
+    elif missing:
+        message = f"{len(missing)} of {len(records)} record(s) are not on the blockchain"
     else:
         message = f"{len(records)} record(s) match"
     return _result(

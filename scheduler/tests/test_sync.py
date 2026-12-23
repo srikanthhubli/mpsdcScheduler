@@ -339,19 +339,16 @@ class MappingTests(unittest.TestCase):
 
 
 class PhaseTests(unittest.TestCase):
-    def test_phase1_missing_on_chain_is_mismatch(self):
+    def test_phase1_missing_on_chain_is_not_a_mismatch(self):
         record = verify_certificate(FakeTdr(), FakeChain(), "DRC/2024/00002/Indore")
-        self.assertEqual(record["status"], "MISMATCH")
-        self.assertIn("record(s) differ", record["message"])
+        self.assertEqual(record["status"], "MATCH")
+        self.assertIn("not on the blockchain", record["message"])
+        self.assertEqual(record["records"][0]["status"], "NOT_ON_CHAIN")
         self.assertEqual(record["records"][0]["message"], "missing on blockchain")
-        self.assertEqual(record["diffs"][0]["blockchain_api"], "GET /Agency/GetDRCDetails")
+        self.assertEqual(record["diffs"], [])
         kinds = [item["kind"] for item in record["records"]]
         self.assertEqual(kinds, ["DRC", "Owner", "Generating area"])
-        callbacks = phase1_callback_rows([record])
-        stages = {row["misMatchStage"] for row in callbacks}
-        self.assertIn("DRC_UPLOAD", stages)
-        self.assertTrue(all(row["flag"] is True for row in callbacks))
-        self.assertEqual(callbacks[0]["application_id"], "TDR202471184557197")
+        self.assertEqual(phase1_callback_rows([record]), [])
         self.assertEqual(phase1_callback_rows([{"status": "MATCH", "application_id": "TDR1", "records": []}]), [])
 
     def test_phase1_match(self):

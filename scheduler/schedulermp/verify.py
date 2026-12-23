@@ -7,7 +7,9 @@ been sent through its upload API is not a mismatch. This call does not write to 
 from __future__ import annotations
 
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 
 from schedulermp.compare import (
     align_transferee,
@@ -16,6 +18,7 @@ from schedulermp.compare import (
     drc_canonical,
     drc_owner,
     generating_canonical,
+    is_blank,
     owner_canonical,
     select_tdr_drc,
 )
@@ -27,8 +30,11 @@ log = logging.getLogger("schedulermp.verify")
 
 def verify_application(service: SyncService, application_id: str) -> dict:
     application_id = _text(application_id)
+    started = time.perf_counter()
+    started_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     if not application_id:
-        return _done(False, "", "FAILED", "applicationId is required", [])
+        return _finish(started, started_at, _done(False, "", "FAILED", "applicationId is required", []))
+    log.info("verify %s started at %s", application_id, started_at)
     log.info("verify %s loading TDR", application_id)
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -42,10 +48,10 @@ def verify_application(service: SyncService, application_id: str) -> dict:
             chain_status, chain_body = chain_future.result()
     except Exception as exc:
         log.warning("verify %s could not read TDR: %s", application_id, exc)
-        return _done(False, application_id, "FAILED", str(exc), [])
+        return _finish(started, started_at, _done(False, application_id, "FAILED", str(exc), []))
     if not bundle.generating:
         log.info("verify %s NOT_FOUND: no generating area", application_id)
-        return _done(False, application_id, "NOT_FOUND", "TDR has no generating area for this application.", [])
+        return _finish(started, started_at, _done(False, application_id, "NOT_FOUND", "TDR has no generating area for this application.", []))
     if not bundle.drcs:
         certificates = _chain_certificates(chain_body)
         if certificates:
@@ -57,16 +63,18 @@ def verify_application(service: SyncService, application_id: str) -> dict:
     log.info("verify %s loaded %s owner(s), %s DRC(s)", application_id, len(bundle.owners), len(bundle.drcs))
 
     mismatches: list[dict] = []
+    compared: list[dict] = []
     log.info("verify %s comparing generating area", application_id)
     if is_missing(chain_status, chain_body):
         log.info("verify %s NOT_FOUND: application is not on the blockchain", application_id)
-        return _done(True, application_id, "NOT_FOUND", "Application is not on the blockchain.", [])
+        return _finish(started, started_at, _done(True, application_id, "NOT_FOUND", "Application is not on the blockchain.", []))
 
     mismatches.extend(
         _fields(
             "GENERATING_AREA",
             generating_canonical(bundle.generating),
             chain_application_canonical(chain_body),
+            compared=compared,
         )
     )
     by_certificate: dict[str, list] = {}
@@ -88,6 +96,7 @@ def verify_application(service: SyncService, application_id: str) -> dict:
                 owner_canonical(owner, application_id),
                 chain_owner_canonical(body),
                 owner_id,
+                compared=compared,
             )
         )
     for index, (number, tdr_rows) in enumerate(by_certificate.items(), 1):
@@ -104,12 +113,16 @@ def verify_application(service: SyncService, application_id: str) -> dict:
             continue
         wanted = drc_owner(chosen) or _owner(chain_row)
         aligned = align_transferee(chosen, chain_row)
-        mismatches.extend(_fields("DRC", drc_canonical(aligned), drc_canonical(chain_row), wanted, number))
+        mismatches.extend(_fields("DRC", drc_canonical(aligned), drc_canonical(chain_row, stored=True), wanted, number, compared=compared))
     if mismatches:
         log.info("verify %s MISMATCH %s field(s)", application_id, len(mismatches))
-        return _done(True, application_id, "MISMATCH", "Blockchain data mismatch detected.", mismatches)
+        payload = _done(True, application_id, "MISMATCH", "Blockchain data mismatch detected.", mismatches)
+        payload["compared"] = compared
+        return _finish(started, started_at, payload)
     log.info("verify %s MATCH", application_id)
-    return _done(True, application_id, "MATCH", "All blockchain-managed fields match.", [])
+    payload = _done(True, application_id, "MATCH", "All blockchain-managed fields match.", [])
+    payload["compared"] = compared
+    return _finish(started, started_at, payload)
 
 
 def _chain_reads(service: SyncService, application_id: str, owners: list, certificates: list[str]) -> tuple[dict, dict]:
@@ -190,12 +203,14 @@ def _drc_rows(body: dict) -> list[dict]:
     return [body]
 
 
-def _fields(stage: str, expected: dict, actual: dict, owner_id: str = "", certificate_no: str = "") -> list[dict]:
+def _fields(stage: str, expected: dict, actual: dict, owner_id: str = "", certificate_no: str = "", compared: list | None = None) -> list[dict]:
     found = []
     for field, tdr_value in expected.items():
         chain_value = actual.get(field, "")
-        if chain_value in ("", None):
+        if is_blank(chain_value):
             continue
+        if compared is not None:
+            compared.append({"stage": stage, "field": field, "ownerId": owner_id, "certificateNo": certificate_no})
         if tdr_value != chain_value:
             found.append(_row(stage, field, chain_value, tdr_value, owner_id, certificate_no))
     return found
@@ -208,8 +223,8 @@ def _row(stage: str, field: str, blockchain_value, tdr_value, owner_id: str = ""
     if certificate_no:
         row["certificateNo"] = certificate_no
     row["field"] = field
-    row["blockchainValue"] = None if blockchain_value in ("", None) else blockchain_value
-    row["tdrDatabaseValue"] = None if tdr_value in ("", None) else tdr_value
+    row["blockchainValue"] = None if is_blank(blockchain_value) else blockchain_value
+    row["tdrDatabaseValue"] = None if is_blank(tdr_value) else tdr_value
     return row
 
 
@@ -223,4 +238,18 @@ def _done(success: bool, application_id: str, status: str, message: str, mismatc
     }
     if mismatches:
         payload["mismatches"] = mismatches
+    return payload
+
+
+def _finish(started: float, started_at: str, payload: dict) -> dict:
+    finished_at = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    log.info(
+        "verify %s finished at %s status=%s elapsed_ms=%s started_at=%s",
+        payload.get("applicationId") or "",
+        finished_at,
+        payload.get("status") or "",
+        elapsed_ms,
+        started_at,
+    )
     return payload

@@ -76,6 +76,13 @@ class RequestShapeTests(unittest.TestCase):
         chain = chain_owner_parts({"data": {"owner": {"ownerID": 376, "name": "Dhaniya Bai", "samagraID": None, "mobile": "9"}}})
         diffs = diff_maps(tdr[0], chain[0], "GET /api/tdr/owners/{ownerId}", "GET /GetApplicationDetailByApplicationID", tdr[1], chain[1])
         self.assertFalse(any(item["field"] == "samagra" for item in diffs))
+        from schedulermp.compare import is_blank
+
+        self.assertTrue(is_blank(None))
+        self.assertTrue(is_blank(""))
+        self.assertTrue(is_blank("null"))
+        self.assertFalse(is_blank(0))
+        self.assertFalse(is_blank("0"))
 
 
 if __name__ == "__main__":

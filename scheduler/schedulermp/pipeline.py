@@ -23,6 +23,7 @@ from schedulermp.compare import (
     drc_flg,
     drc_parts,
     diff_maps,
+    is_blank,
     generating_parts,
     owner_parts,
     unwrap_chain_drc,
@@ -525,7 +526,7 @@ class SyncService:
                     continue
                 return outcome
             tdr_api = "GET /GetDetailByCertificateNo"
-            diffs = _compared(drc_parts(body), drc_parts(unwrap_chain_drc(readback, body["certificate_no"])), api, tdr_api)
+            diffs = _compared(drc_parts(body), drc_parts(unwrap_chain_drc(readback, body["certificate_no"]), stored=True), api, tdr_api)
             if diffs:
                 outcome = _stage(
                     "MISMATCH",
@@ -670,20 +671,13 @@ def _remaining_rows(stage: str, outcome: dict) -> list:
     certificate = str(outcome.get("certificate_no") or "")
     diffs = outcome.get("diffs") or []
     if not diffs:
-        return [
-            {
-                "stage": stage,
-                "field": "record",
-                "ownerId": owner,
-                "certificateNo": certificate,
-                "tdrDatabaseValue": None,
-                "blockchainValue": None,
-                "message": outcome.get("message") or "",
-            }
-        ]
+        return []
     rows = []
     for diff in diffs:
         if not isinstance(diff, dict):
+            continue
+        chain_value = diff.get("blockchain_received", diff.get("blockchain"))
+        if is_blank(chain_value):
             continue
         rows.append(
             {
@@ -717,7 +711,7 @@ def _keep_transferee(chain, row: dict, body: dict, application_id: str) -> dict 
     if chain_owner and chain_owner != str(body.get("owner_id") or ""):
         return None
     aligned = drc_body(align_transferee(row, chain_row), application_id)
-    diffs = _compared(drc_parts(aligned), drc_parts(chain_row), api, "GET /GetDetailByCertificateNo")
+    diffs = _compared(drc_parts(aligned), drc_parts(chain_row, stored=True), api, "GET /GetDetailByCertificateNo")
     number = body["certificate_no"]
     owner_id = str(body.get("owner_id") or "")
     if not diffs:

@@ -174,8 +174,12 @@ class SchedulerApp:
             if not application_id:
                 continue
             result = verify_application(self.sync, application_id)
+            compared = result.pop("compared", None)
             self.store.save_check(application_id, result)
-            self.record_mismatch(result)
+            queued = dict(result)
+            if compared is not None:
+                queued["compared"] = compared
+            self.record_mismatch(queued)
             if result.get("status") == "MISMATCH":
                 mismatches += 1
         self.store.save_check("_nightly", {"applicationId": "_nightly", "status": "DONE", "checked_at": stamp, "mismatches": mismatches})
@@ -327,11 +331,41 @@ class SchedulerApp:
     def verify(self, application_id: str) -> dict:
         from schedulermp.verify import verify_application
 
+        started = time.perf_counter()
         result = verify_application(self.sync, application_id)
+        compared = result.pop("compared", None)
         if result.get("applicationId"):
             self.store.save_check(result["applicationId"], result)
-            self.record_mismatch(result)
+            queued = dict(result)
+            if compared is not None:
+                queued["compared"] = compared
+            case = self.record_mismatch(queued)
+            result = self._verify_queue_view(result, case)
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        log.info(
+            "verify response %s status=%s elapsed_ms=%s",
+            result.get("applicationId") or application_id,
+            result.get("status") or "",
+            elapsed_ms,
+        )
         return result
+
+    def _verify_queue_view(self, result: dict, case: dict | None) -> dict:
+        """The verify response lists the same outstanding stored mismatches as the active queue."""
+        from schedulermp.approval import reported_mismatches
+
+        if not case or case.get("status") not in {"PENDING", "READY", "REJECTED"}:
+            return result
+        rows = reported_mismatches(case.get("mismatches") or [])
+        if not rows:
+            return result
+        shown = dict(result)
+        shown["success"] = True
+        shown["verified"] = False
+        shown["status"] = "MISMATCH"
+        shown["message"] = "Blockchain data mismatch detected."
+        shown["mismatches"] = rows
+        return shown
 
     def record_observed(self, result: dict) -> dict | None:
         """Phase 1 sees one certificate. Fold a changed TDR value into the active version."""
@@ -354,6 +388,15 @@ class SchedulerApp:
         if not application_id:
             return None
         existing = self.store.cases().get(application_id)
+        compared = result.pop("compared", None)
+        if existing and result.get("status") == "MISMATCH":
+            from schedulermp.approval import cumulative_mismatches
+
+            merged = cumulative_mismatches(existing, result.get("mismatches") or [], compared)
+            if merged:
+                result = {**result, "mismatches": merged}
+            elif compared is not None:
+                result = {**result, "status": "MATCH", "mismatches": []}
         case, rows = open_case(existing, result, utc_now())
         if case is None or case is existing:
             return case
@@ -498,6 +541,7 @@ class SchedulerApp:
             from schedulermp.verify import verify_application
 
             latest = verify_application(self.sync, application_id)
+            latest.pop("compared", None)
         except Exception as exc:
             log.exception("approved correction %s could not re-read TDR", application_id)
             case["status"] = "COMMIT_FAILED"
@@ -1236,9 +1280,18 @@ def _run_action(path: str) -> tuple[int, str] | None:
 
 
 def serve(app: SchedulerApp) -> None:
+    try:
+        server = ThreadingHTTPServer((app.settings.http_host, app.settings.http_port), make_handler(app))
+    except OSError as exc:
+        if getattr(exc, "errno", None) == 98:
+            log.error(
+                "port %s is already in use. Stop the scheduler that is already listening, then start one process.",
+                app.settings.http_port,
+            )
+            raise SystemExit(1) from exc
+        raise
     app.start_loops()
     app.start_clock()
-    server = ThreadingHTTPServer((app.settings.http_host, app.settings.http_port), make_handler(app))
     log.info(
         "scheduler listening on %s:%s dry_run=%s phase1=%s",
         app.settings.http_host,

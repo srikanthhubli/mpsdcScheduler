@@ -5,8 +5,16 @@ from __future__ import annotations
 from schedulermp.mapping import _text
 
 
+def is_blank(value) -> bool:
+    """True when the blockchain never stored this value."""
+    if value is None:
+        return True
+    text = str(value).strip()
+    return text == "" or text.lower() in {"null", "none"}
+
+
 def norm_num(value) -> str:
-    if value is None or value == "":
+    if is_blank(value):
         return ""
     try:
         number = float(value)
@@ -70,12 +78,15 @@ def _drc_spec() -> list[tuple]:
     ]
 
 
-def drc_parts(row: dict) -> tuple[dict, dict]:
-    return _parts(row if isinstance(row, dict) else {}, _drc_spec())
+def drc_parts(row: dict, stored: bool = False) -> tuple[dict, dict]:
+    spec = _drc_spec()
+    if stored:
+        spec = [(field, keys, normalize, None if field == "trn_value_tdr" else default) for field, keys, normalize, default in spec]
+    return _parts(row if isinstance(row, dict) else {}, spec)
 
 
-def drc_canonical(row: dict) -> dict:
-    values, _sources = drc_parts(row)
+def drc_canonical(row: dict, stored: bool = False) -> dict:
+    values, _sources = drc_parts(row, stored=stored)
     return values
 
 
@@ -186,7 +197,7 @@ def diff_maps(
     chain_sources = chain_sources or {}
     for key, left in expected.items():
         right = actual.get(key, "")
-        if right in ("", None):
+        if is_blank(right):
             continue
         if left != right:
             tdr_source = tdr_sources.get(key) or {}

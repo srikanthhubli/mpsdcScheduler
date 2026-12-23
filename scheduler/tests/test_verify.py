@@ -40,6 +40,7 @@ class VerifyTests(unittest.TestCase):
         fields = [row["field"] for row in result["mismatches"]]
         self.assertIn("project_name", fields)
         self.assertNotIn("samagra", fields)
+        self.assertTrue(all(row.get("blockchainValue") not in (None, "") for row in result["mismatches"]))
         project = next(row for row in result["mismatches"] if row["field"] == "project_name")
         self.assertEqual(project["tdrDatabaseValue"], "Mhow Naka to Tori Corner")
         self.assertEqual(project["blockchainValue"], "Other project")

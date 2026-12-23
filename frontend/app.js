@@ -308,6 +308,8 @@ function runSummary(item) {
   const records = itemRecords(item);
   if (!records.length) return runLine(item);
   const differed = records.filter((record) => ["MISMATCH", "FAILED", "API_FAILURE", "NOT_FOUND"].includes(record.status));
+  const missing = records.filter((record) => record.status === "NOT_ON_CHAIN");
+  if (!differed.length && missing.length) return `${missing.length} of ${records.length} record(s) are not on the blockchain`;
   if (!differed.length) return `${records.length} record(s) match`;
   return `${differed.length} of ${records.length} record(s) differ`;
 }
@@ -743,8 +745,9 @@ function escapeAttr(value) { return escapeHtml(value); }
 
 function shownMismatches(rows) {
   return (rows || []).filter((row) => {
-    const missingRecord = (row.field === "certificate_no" || row.field === "owner_id") && (row.blockchainValue == null || row.blockchainValue === "");
-    return !missingRecord;
+    const chain = row.blockchainValue;
+    const blank = chain == null || String(chain).trim() === "" || ["null", "none"].includes(String(chain).trim().toLowerCase());
+    return !blank && row.field !== "record";
   });
 }
 

@@ -52,10 +52,18 @@ class ApprovalTests(unittest.TestCase):
 
         rows = reported_mismatches([
             {"stage": "DRC", "field": "certificate_no", "certificateNo": "DRC/Indore/2026/00100", "blockchainValue": None, "tdrDatabaseValue": "DRC/Indore/2026/00100"},
+            {"stage": "OWNER_DETAIL", "field": "samagra", "ownerId": "376", "blockchainValue": "", "tdrDatabaseValue": "121212121"},
             {"stage": "DRC", "field": "flg", "certificateNo": "DRC/Indore/2026/00098", "ownerId": "386", "blockchainValue": "FIRST_OWNER", "tdrDatabaseValue": "UTILIZATION_OWNER"},
         ])
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["field"], "flg")
+        blank_only, callbacks = open_case(None, {
+            "status": "MISMATCH",
+            "applicationId": "TDR-BLANK",
+            "mismatches": [{"stage": "OWNER_DETAIL", "field": "samagra", "blockchainValue": None, "tdrDatabaseValue": "1"}],
+        }, "2026-11-29T00:00:00Z")
+        self.assertIsNone(blank_only)
+        self.assertEqual(callbacks, [])
 
     def test_one_rejection_stops_the_commit(self):
         case, _rows = open_case(None, MISMATCH, "2026-11-29T00:00:00Z")
@@ -181,6 +189,11 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(blocked["version"], 3)
         unchanged = open_case(None, {"status": "MATCH", "applicationId": "TDR1", "mismatches": []}, "2026-12-17T00:00:08Z")
         self.assertEqual(unchanged, (None, []))
+        resolved, clear_rows = open_case(third, {"status": "MATCH", "applicationId": "TDR1", "mismatches": []}, "2026-12-17T00:00:09Z")
+        self.assertEqual(resolved["status"], "RESOLVED")
+        self.assertEqual(resolved["history"][-1]["action"], "RESOLVED")
+        self.assertTrue(clear_rows)
+        self.assertFalse(clear_rows[0]["flag"])
         merged = merge_detected(third, _value("450", "100")["mismatches"])
         self.assertEqual(merged[0]["tdrDatabaseValue"], "450")
         self.assertIsNone(merge_detected(third, _value("400", "100")["mismatches"]))
@@ -242,6 +255,47 @@ class ApprovalTests(unittest.TestCase):
         pending_other = admin_actions({"TDR2": other}, directory, "admin1", "pending")
         self.assertEqual(pending_other[0]["applicationId"], "TDR2")
         self.assertEqual(pending_other[0]["currentAdmin"], "admin1")
+
+    def test_a_later_verify_adds_the_new_mismatch_and_keeps_the_old_one(self):
+        first, _rows = open_case(None, _value("200", "100"), "2026-12-23T00:00:00Z")
+        later = {
+            "status": "MISMATCH",
+            "applicationId": "TDR1",
+            "message": "differs",
+            "mismatches": [
+                {"stage": "DRC_UPLOAD", "field": "actual_tdr", "ownerId": "405", "blockchainValue": "100", "tdrDatabaseValue": "200"},
+                {"stage": "GENERATING_AREA", "field": "project_name", "blockchainValue": "Old", "tdrDatabaseValue": "New"},
+            ],
+        }
+        second, callbacks = open_case(first, later, "2026-12-23T00:00:01Z")
+        self.assertEqual(second["version"], 2)
+        self.assertEqual(second["status"], "PENDING")
+        self.assertEqual(second["votes"], {})
+        fields = {row["field"] for row in second["mismatches"]}
+        self.assertEqual(fields, {"actual_tdr", "project_name"})
+        self.assertTrue(callbacks)
+        rejected = decide(first, "admin1", "admin", "REJECT", "wrong", "2026-12-23T00:00:02Z")
+        reopened, _rows = open_case(rejected, later, "2026-12-23T00:00:03Z")
+        self.assertEqual(reopened["status"], "PENDING")
+        self.assertEqual(reopened["version"], 2)
+        self.assertEqual({row["field"] for row in reopened["mismatches"]}, {"actual_tdr", "project_name"})
+        from schedulermp.approval import cumulative_mismatches
+
+        kept = cumulative_mismatches(
+            first,
+            [{"stage": "GENERATING_AREA", "field": "project_name", "blockchainValue": "Old", "tdrDatabaseValue": "New"}],
+            [{"stage": "GENERATING_AREA", "field": "project_name", "ownerId": "", "certificateNo": ""}],
+        )
+        self.assertEqual({row["field"] for row in kept}, {"actual_tdr", "project_name"})
+        dropped = cumulative_mismatches(
+            first,
+            [{"stage": "GENERATING_AREA", "field": "project_name", "blockchainValue": "Old", "tdrDatabaseValue": "New"}],
+            [
+                {"stage": "DRC_UPLOAD", "field": "actual_tdr", "ownerId": "405", "certificateNo": ""},
+                {"stage": "GENERATING_AREA", "field": "project_name", "ownerId": "", "certificateNo": ""},
+            ],
+        )
+        self.assertEqual({row["field"] for row in dropped}, {"project_name"})
 
 
 def _value(tdr: str, chain: str) -> dict:

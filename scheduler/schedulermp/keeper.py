@@ -46,6 +46,44 @@ def read_pid(path: Path) -> int:
         return 0
 
 
+def http_port() -> int:
+    try:
+        return int(os.environ.get("HTTP_PORT", "8088"))
+    except ValueError:
+        return 8088
+
+
+def port_in_use(port: int | None = None) -> bool:
+    import socket
+
+    chosen = http_port() if port is None else port
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.settimeout(0.3)
+    try:
+        return probe.connect_ex(("127.0.0.1", chosen)) == 0
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
+def serve_pids() -> list[int]:
+    found = []
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return found
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            command = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if "schedulermp" in command and "serve" in command:
+            found.append(int(entry.name))
+    return found
+
+
 def alive(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -109,6 +147,9 @@ def start() -> None:
         print("scheduler is already running")
         status()
         return
+    if port_in_use():
+        print(f"port {http_port()} is already in use. Stop the scheduler that is already listening, then start again.")
+        sys.exit(1)
     first = os.fork()
     if first > 0:
         for _ in range(30):
@@ -165,6 +206,9 @@ def _supervise() -> None:
         clear_pid(serve_pid_path())
         if stopping["value"]:
             break
+        if code != 0 and port_in_use():
+            append_log_line(f"scheduler port {http_port()} is already in use, not restarting")
+            break
         append_log_line(f"scheduler exited {code}, restarting in {RESTART_SEC}s")
         time.sleep(RESTART_SEC)
     clear_pid(keeper_pid_path())
@@ -177,18 +221,19 @@ def stop() -> None:
         return
     keeper = read_pid(keeper_pid_path())
     serve = read_pid(serve_pid_path())
-    if not alive(keeper) and not alive(serve):
+    extras = [pid for pid in serve_pids() if pid not in {keeper, serve, os.getpid()}]
+    targets = [pid for pid in (keeper, serve, *extras) if alive(pid)]
+    if not targets:
         clear_pid(keeper_pid_path())
         clear_pid(serve_pid_path())
         print("scheduler is not running")
         return
-    for pid in (keeper, serve):
-        if alive(pid):
-            os.kill(pid, signal.SIGTERM)
+    for pid in targets:
+        os.kill(pid, signal.SIGTERM)
     deadline = time.time() + 10
-    while time.time() < deadline and (alive(keeper) or alive(serve)):
+    while time.time() < deadline and any(alive(pid) for pid in targets):
         time.sleep(0.1)
-    for pid in (keeper, serve):
+    for pid in targets:
         if alive(pid):
             os.kill(pid, signal.SIGKILL)
     clear_pid(keeper_pid_path())

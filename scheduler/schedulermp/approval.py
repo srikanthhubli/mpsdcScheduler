@@ -127,25 +127,46 @@ def _signature(mismatches: list) -> str:
     return json.dumps(compact, sort_keys=True, ensure_ascii=False)
 
 
+def stored_mismatches(rows: list) -> list:
+    """Keep only fields that exist on the blockchain. Blank or never-stored values are not mismatches."""
+    from schedulermp.compare import is_blank
+
+    kept = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        if is_blank(row.get("blockchainValue")):
+            continue
+        if row.get("field") == "record":
+            continue
+        kept.append(row)
+    return kept
+
+
 def open_case(existing: dict | None, verification: dict, checked_at: str) -> tuple[dict | None, list[dict]]:
     """Return the case to save, and callback bodies to send for a newly opened mismatch.
 
     The active queue holds one version. The same TDR snapshot does not open another version.
-    A different TDR snapshot replaces the active version and keeps the old votes in the audit trail.
+    A different snapshot replaces the active version and keeps the old votes in the audit trail.
+    A blank blockchain value is left out of the queue.
     """
-    if verification.get("status") != "MISMATCH":
+    application_id = verification.get("applicationId") or (existing or {}).get("applicationId") or ""
+    mismatches = stored_mismatches(verification.get("mismatches") or [])
+    status = verification.get("status")
+    if status == "MATCH" or (status == "MISMATCH" and not mismatches):
+        if existing and existing.get("status") in {"PENDING", "READY", "REJECTED", "COMMIT_FAILED"}:
+            return _resolve_case(existing, checked_at)
         return existing, []
-    application_id = verification.get("applicationId") or ""
-    mismatches = verification.get("mismatches") or []
+    if status != "MISMATCH":
+        return existing, []
+    verification = {**verification, "mismatches": mismatches}
     signature = _signature(mismatches)
-    if existing and existing.get("status") == "REJECTED":
-        return existing, []
     if existing and existing.get("status") == "COMMITTING":
         return existing, []
-    if existing and existing.get("signature") == signature:
+    if existing and existing.get("signature") == signature and existing.get("status") in {"PENDING", "READY", "REJECTED"}:
         return existing, []
-    if existing and existing.get("signature") and existing.get("status") in {"PENDING", "READY", "COMMITTED", "CLOSED", "CORRECTION", "COMMIT_FAILED"}:
-        reason = "TDR data changed before five admin approvals were completed"
+    if existing and existing.get("signature") and existing.get("status") in {"PENDING", "READY", "REJECTED", "COMMITTED", "CLOSED", "CORRECTION", "COMMIT_FAILED", "RESOLVED"}:
+        reason = "A later verification changed the unresolved mismatch set"
         return _replace_version(existing, verification, checked_at, reason)
     return _fresh_case(application_id, mismatches, verification.get("message") or "", checked_at, existing), callback_rows(application_id, mismatches, False)
 
@@ -246,13 +267,61 @@ def _replace_version(existing: dict, verification: dict, checked_at: str, reason
     return case, callback_rows(case["applicationId"], mismatches, False)
 
 
+def _resolve_case(existing: dict, checked_at: str) -> tuple[dict, list[dict]]:
+    history = list(existing.get("history") or [])
+    history.append({
+        "at": checked_at,
+        "action": "RESOLVED",
+        "by": "scheduler",
+        "cycle": existing.get("cycle"),
+        "version": existing.get("version") or 1,
+        "reason": "The latest verification found no stored blockchain mismatch",
+    })
+    case = {
+        **existing,
+        "status": "RESOLVED",
+        "updatedAt": checked_at,
+        "history": history,
+        "message": "The latest verification found no stored blockchain mismatch.",
+    }
+    return case, callback_rows(existing.get("applicationId") or "", existing.get("mismatches") or [], True)
+
+
+def cumulative_mismatches(existing: dict | None, latest: list, compared: list | None = None) -> list:
+    """Keep unresolved stored mismatches and add newly detected ones.
+
+    A field drops out only when this verification compared it and the stored values now match.
+    """
+    latest_rows = stored_mismatches(latest)
+    if not existing:
+        return latest_rows
+    latest_map = {_field_key(row): dict(row) for row in latest_rows}
+    compared_keys = {_field_key(row) for row in compared or []}
+    merged = []
+    seen = set()
+    for row in stored_mismatches(existing.get("mismatches") or []):
+        key = _field_key(row)
+        if key in latest_map:
+            merged.append(latest_map[key])
+            seen.add(key)
+            continue
+        if compared_keys and key in compared_keys:
+            continue
+        merged.append(dict(row))
+        seen.add(key)
+    for key, row in latest_map.items():
+        if key not in seen:
+            merged.append(row)
+    return merged
+
+
 def merge_detected(existing: dict, detected: list) -> list | None:
     """Updated snapshot when a partial check sees a new TDR value. None when nothing changed."""
-    if existing.get("status") not in {"PENDING", "READY"}:
+    if existing.get("status") not in {"PENDING", "READY", "REJECTED"}:
         return None
-    current = {_field_key(row): dict(row) for row in existing.get("mismatches") or []}
+    current = {_field_key(row): dict(row) for row in stored_mismatches(existing.get("mismatches") or [])}
     changed = False
-    for row in detected:
+    for row in stored_mismatches(detected):
         key = _field_key(row)
         previous = current.get(key)
         if previous is None or not _same(previous.get("tdrDatabaseValue"), row.get("tdrDatabaseValue")):
@@ -407,13 +476,8 @@ def directory_or_default(saved: dict | None, operator_user: str, operator_passwo
 
 
 def reported_mismatches(rows: list) -> list:
-    """A missing certificate or owner means that upload has not happened yet."""
-    hidden = {"certificate_no", "owner_id"}
-    return [
-        row
-        for row in rows or []
-        if not (row.get("field") in hidden and row.get("blockchainValue") in (None, ""))
-    ]
+    """A blank or never-stored blockchain value is not shown as a mismatch."""
+    return stored_mismatches(rows)
 
 
 PROFILE_FIELDS = ("name", "department", "contactNumber", "designation", "email")
