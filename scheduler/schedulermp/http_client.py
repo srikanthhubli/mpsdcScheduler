@@ -205,10 +205,10 @@ class HttpClient:
                         log.warning("%s %s %s HTTP %s: %s", self.name, method, target, status, detail)
                     raise ApiError(status, f"{self.name} HTTP {status}: {detail}", parsed, retryable)
                 if dns_error:
-                    log.warning("%s %s %s DNS %sms: %s", self.name, method, target, dns_ms, dns_error)
+                    log.warning("%s %s %s DNS %s: %s", self.name, method, target, _both_ms(dns_ms), dns_error)
                 _record_call(self.name, method, url, dns_ms, elapsed, gap_ms, str(status), dns_error)
                 if not raw:
-                    log.info("%s %s %s %s %sms", self.name, method, target, status, elapsed)
+                    log.info("%s %s %s %s %s", self.name, method, target, status, _both_ms(elapsed))
                     return status, {}
                 try:
                     parsed = json.loads(raw)
@@ -220,7 +220,7 @@ class HttpClient:
                         {"error": raw[:500]},
                         False,
                     )
-                log.info("%s %s %s %s %sms dns %sms", self.name, method, target, status, elapsed, dns_ms)
+                log.info("%s %s %s %s %s dns %s", self.name, method, target, status, _both_ms(elapsed), _both_ms(dns_ms))
                 return status, parsed
             except ApiError:
                 raise
@@ -370,6 +370,7 @@ class _DnsProbe:
         host = parsed.hostname or ""
         if not host:
             self._result["error"] = ""
+            self._result["ms"] = int((time.monotonic() - self._started) * 1000)
             return
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         try:
@@ -377,24 +378,30 @@ class _DnsProbe:
             self._result["error"] = ""
         except OSError as exc:
             self._result["error"] = str(exc)
+        finally:
+            self._result["ms"] = int((time.monotonic() - self._started) * 1000)
 
     def result(self, wait: bool = False) -> tuple[int, str]:
         # A finished HTTP call must not wait on the probe. The old 8s join added
         # that wait to every request when the lookup was slow.
         if wait:
             self._worker.join(_DNS_FAIL_WAIT_SEC)
-        elif self._worker.is_alive():
-            elapsed = int((time.monotonic() - self._started) * 1000)
-            return elapsed, ""
-        elapsed = int((time.monotonic() - self._started) * 1000)
         if self._worker.is_alive():
-            return elapsed, "DNS lookup timed out"
-        return elapsed, str(self._result.get("error") or "")
+            if wait:
+                elapsed = int((time.monotonic() - self._started) * 1000)
+                return elapsed, "DNS lookup timed out"
+            return 0, ""
+        return int(self._result.get("ms") or 0), str(self._result.get("error") or "")
 
 
 def _dns_ms(url: str) -> tuple[int, str]:
     """Time a name lookup. The addresses are not used to open the connection."""
     return _DnsProbe(url).result(wait=True)
+
+
+def _both_ms(ms: int) -> str:
+    value = int(ms)
+    return f"{value} ms ({value / 1000:.3f} s)"
 
 
 def _fail_status(reason: Any) -> str:
@@ -430,11 +437,9 @@ def format_call_row(
     status: str,
     detail: str,
 ) -> str:
-    return (
-        f"{when:<19}  {_clip(service, 12):<12}  {_clip(method, 6):<6}  {_clip(host, 28):<28}  "
-        f"{_clip(path, 42):<42}  {dns_ms:>7}  {call_ms:>7}  {gap_ms:>7}  {_clip(status, 10):<10}  "
-        f"{_clip(detail, 120)}"
-    )
+    from schedulermp.dailylog import format_call_table_row
+
+    return format_call_table_row(when, service, method, host, path, dns_ms, call_ms, gap_ms, status, detail)
 
 
 def _gap_ms() -> int:
@@ -466,7 +471,7 @@ def _record_call(
     from schedulermp.timing import note_call
 
     finished = time.monotonic()
-    note_call(service, method, path, call_ms, status, finished - (call_ms / 1000), finished)
+    note_call(service, method, path, call_ms, status, finished - (call_ms / 1000), finished, dns_ms)
     shown = detail
     if dns_ms >= 1000 and not shown:
         shown = "slow DNS"

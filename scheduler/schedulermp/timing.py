@@ -16,13 +16,24 @@ class VerifyClock:
         self.compare_ms = 0
         self._lock = threading.Lock()
 
-    def add_call(self, service: str, method: str, path: str, call_ms: int, status: str, started: float, finished: float) -> None:
+    def add_call(
+        self,
+        service: str,
+        method: str,
+        path: str,
+        call_ms: int,
+        status: str,
+        started: float,
+        finished: float,
+        dns_ms: int = 0,
+    ) -> None:
         with self._lock:
             self.calls.append({
                 "service": service,
                 "method": method,
                 "path": path,
                 "call_ms": call_ms,
+                "dns_ms": dns_ms,
                 "status": status,
                 "started": started,
                 "finished": finished,
@@ -50,10 +61,19 @@ def stop_clock(token: object) -> None:
     _clock.reset(token)
 
 
-def note_call(service: str, method: str, path: str, call_ms: int, status: str, started: float, finished: float) -> None:
+def note_call(
+    service: str,
+    method: str,
+    path: str,
+    call_ms: int,
+    status: str,
+    started: float,
+    finished: float,
+    dns_ms: int = 0,
+) -> None:
     clock = _clock.get()
     if clock is not None:
-        clock.add_call(service, method, path, call_ms, status, started, finished)
+        clock.add_call(service, method, path, call_ms, status, started, finished, dns_ms)
 
 
 def submit_copied(pool, fn, *args, **kwargs):

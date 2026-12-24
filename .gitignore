@@ -3,7 +3,5 @@ __pycache__/
 .venv/
 data/
 scheduler/data/
-.env
-.vscode/
 node_modules/
 config.bat

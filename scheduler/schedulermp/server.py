@@ -349,13 +349,13 @@ class SchedulerApp:
         application = result.get("applicationId") or application_id
         self._write_verify_timing(application, result, elapsed_ms, timings)
         log.info(
-            "verify response %s status=%s elapsed_ms=%s tdr_ms=%s chain_ms=%s compare_ms=%s",
+            "verify response %s status=%s elapsed=%s tdr=%s chain=%s compare=%s",
             application,
             result.get("status") or "",
-            elapsed_ms,
-            (timings or {}).get("tdr_ms", 0),
-            (timings or {}).get("chain_ms", 0),
-            (timings or {}).get("compare_ms", 0),
+            _both_ms(elapsed_ms),
+            _both_ms((timings or {}).get("tdr_ms", 0)),
+            _both_ms((timings or {}).get("chain_ms", 0)),
+            _both_ms((timings or {}).get("compare_ms", 0)),
         )
         return result
 
@@ -1136,6 +1136,8 @@ def make_handler(app: SchedulerApp):
                     from schedulermp.approval import account_changes, admin_counts, public_accounts, rekey_admin_cases, update_login
                     from schedulermp.store import utc_now
 
+import utils.transport
+import utils.session
                     account = self._session()
                     if account.get("role") != "superadmin":
                         raise PermissionError("Only the Super Admin can change a user id or password")
@@ -1342,3 +1344,8 @@ def serve(app: SchedulerApp) -> None:
     finally:
         app.stop.set()
         server.server_close()
+
+
+def _both_ms(ms: int) -> str:
+    value = int(ms or 0)
+    return f"{value} ms ({value / 1000:.3f} s)"

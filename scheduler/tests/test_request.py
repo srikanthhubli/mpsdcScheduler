@@ -45,49 +45,55 @@ class RequestShapeTests(unittest.TestCase):
             "DNS",
             "Name or service not known",
         )
-        self.assertIn("   1840", row)
-        self.assertIn("   6200", row)
-        self.assertIn("     12", row)
+        self.assertIn("1840", row)
+        self.assertIn("1.840", row)
+        self.assertIn("6200", row)
+        self.assertIn("6.200", row)
+        self.assertIn("12", row)
+        self.assertIn("0.012", row)
         self.assertIn("DNS", row)
+        self.assertTrue(row.startswith("|"))
+        self.assertIn("|", row[1:])
         self.assertEqual(_fail_status(OSError(-2, "Name or service not known")), "DNS")
         self.assertEqual(_fail_status("timed out"), "TIMEOUT")
 
     def test_verify_row_keeps_time_and_elapsed_columns(self):
-        from schedulermp.dailylog import VERIFY_HEADER, format_verify_row
+        from schedulermp.dailylog import format_verify_table
 
-        row = format_verify_row(
+        table = format_verify_table(
             "2026-12-23 10:49:01",
             "TDR202611412829445",
-            "VERIFY",
-            "",
             "MISMATCH",
-            "",
-            12000,
-            18000,
-            4,
             38370,
+            {
+                "tdr_ms": 12000,
+                "chain_ms": 18000,
+                "compare_ms": 4,
+                "calls": [
+                    {
+                        "service": "TDR",
+                        "method": "GET",
+                        "path": "/GetGeneratingApplicationByApplicationID",
+                        "status": "200",
+                        "dns_ms": 12,
+                        "call_ms": 6100,
+                        "started": 1.0,
+                    }
+                ],
+            },
         )
-        self.assertIn("time", VERIFY_HEADER)
-        self.assertIn("tdr_ms", VERIFY_HEADER)
-        self.assertIn("chain_ms", VERIFY_HEADER)
-        self.assertIn("compare_ms", VERIFY_HEADER)
-        self.assertIn("elapsed_ms", VERIFY_HEADER)
-        self.assertTrue(row.startswith("2026-12-23 10:49:01"))
-        self.assertIn("TDR202611412829445", row)
-        self.assertIn("   12000", row)
-        self.assertIn("   18000", row)
-        self.assertIn("         4", row)
-        self.assertIn("     38370", row)
-        call = format_verify_row(
-            "2026-12-23 10:49:01",
-            "TDR202611412829445",
-            "CALL",
-            "TDR",
-            "GET /GetGeneratingApplicationByApplicationID 200",
-            6100,
-        )
-        self.assertIn("TDR", call)
-        self.assertIn("    6100", call)
+        self.assertIn("VERIFY  2026-12-23 10:49:01  TDR202611412829445  MISMATCH", table)
+        self.assertIn("elapsed 38370 ms (38.370 s)", table)
+        self.assertIn("TDR wall 12000 ms (12.000 s)", table)
+        self.assertIn("Blockchain wall 18000 ms (18.000 s)", table)
+        self.assertIn("compare 4 ms (0.004 s)", table)
+        self.assertIn("6100", table)
+        self.assertIn("6.100", table)
+        self.assertIn("dns_s", table)
+        self.assertIn("call_s", table)
+        self.assertIn("+-", table)
+        self.assertTrue(table.endswith("\n\n\n"))
+        self.assertIn("delay: slowest call 6100 ms (6.100 s)", table)
 
     def test_dns_probe_does_not_block_a_finished_http_call(self):
         import time

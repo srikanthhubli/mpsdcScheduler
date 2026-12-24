@@ -105,7 +105,13 @@ def main(argv: list[str] | None = None) -> None:
         print_result(app.run_phase2(args.application_id, args.limit, args.force))
         return
     if args.command == "verify":
-        print_result(app.verify(args.application_id))
+        result = app.verify(args.application_id)
+        from schedulermp.dailylog import last_verify_table
+
+        table = last_verify_table()
+        if table:
+            print(table, end="" if table.endswith("\n") else "\n")
+        print_result(result)
         return
     if args.command == "phase3":
         print_result(

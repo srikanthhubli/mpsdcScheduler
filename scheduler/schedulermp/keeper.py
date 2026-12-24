@@ -286,7 +286,7 @@ def logs(follow: bool, calls: bool = False, verify: bool = False) -> None:
     if not path.exists():
         print(f"no log yet at {path}")
         return
-    command = ["tail", "-n", "100", str(path)]
+    command = ["tail", "-n", "200" if verify else "100", str(path)]
     if follow:
         command.insert(1, "-f")
     os.execvp(command[0], command)

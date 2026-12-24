@@ -261,14 +261,19 @@ def _finish(started: float, started_at: str, payload: dict, clock=None, token=No
         stop_clock(token)
     timings = payload.get("_timings") or {}
     log.info(
-        "verify %s finished at %s status=%s elapsed_ms=%s tdr_ms=%s chain_ms=%s compare_ms=%s started_at=%s",
+        "verify %s finished at %s status=%s elapsed=%s tdr=%s chain=%s compare=%s started_at=%s",
         payload.get("applicationId") or "",
         finished_at,
         payload.get("status") or "",
-        elapsed_ms,
-        timings.get("tdr_ms", 0),
-        timings.get("chain_ms", 0),
-        timings.get("compare_ms", 0),
+        _both_ms(elapsed_ms),
+        _both_ms(timings.get("tdr_ms", 0)),
+        _both_ms(timings.get("chain_ms", 0)),
+        _both_ms(timings.get("compare_ms", 0)),
         started_at,
     )
     return payload
+
+
+def _both_ms(ms: int) -> str:
+    value = int(ms or 0)
+    return f"{value} ms ({value / 1000:.3f} s)"

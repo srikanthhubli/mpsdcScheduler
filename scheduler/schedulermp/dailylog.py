@@ -25,16 +25,33 @@ def log_file(day: str | None = None) -> Path:
     return log_dir() / f"scheduler-{stamp}.log"
 
 
-CALL_HEADER = (
-    f"{'time':<19}  {'service':<12}  {'method':<6}  {'host':<28}  {'path':<42}  "
-    f"{'dns_ms':>7}  {'call_ms':>7}  {'gap_ms':>7}  {'status':<10}  detail"
+CALL_COLUMNS = (
+    ("time", 19, "left"),
+    ("service", 12, "left"),
+    ("method", 6, "left"),
+    ("host", 28, "left"),
+    ("path", 56, "left"),
+    ("dns_ms", 7, "right"),
+    ("dns_s", 7, "right"),
+    ("call_ms", 7, "right"),
+    ("call_s", 7, "right"),
+    ("gap_ms", 7, "right"),
+    ("gap_s", 7, "right"),
+    ("status", 10, "left"),
+    ("detail", 24, "left"),
 )
 
-VERIFY_HEADER = (
-    f"{'time':<19}  {'application_id':<24}  {'kind':<8}  {'service':<12}  {'detail':<42}  "
-    f"{'call_ms':>8}  {'tdr_ms':>8}  {'chain_ms':>8}  {'compare_ms':>10}  {'elapsed_ms':>10}"
+VERIFY_COLUMNS = (
+    ("seq", 3, "right"),
+    ("service", 12, "left"),
+    ("method", 6, "left"),
+    ("status", 10, "left"),
+    ("path", 78, "left"),
+    ("dns_ms", 7, "right"),
+    ("dns_s", 7, "right"),
+    ("call_ms", 7, "right"),
+    ("call_s", 7, "right"),
 )
-
 
 def call_log_file(day: str | None = None) -> Path:
     stamp = day or datetime.now().strftime("%Y-%m-%d")
@@ -51,6 +68,94 @@ def append_call_row(row: str) -> None:
     _append_table_row(call_log_file(), CALL_HEADER, row)
 
 
+def format_call_table_row(
+    when: str,
+    service: str,
+    method: str,
+    host: str,
+    path: str,
+    dns_ms: int,
+    call_ms: int,
+    gap_ms: int,
+    status: str,
+    detail: str,
+) -> str:
+    return _table_row(
+        CALL_COLUMNS,
+        (
+            when,
+            service,
+            method,
+            host,
+            path,
+            dns_ms,
+            _sec(dns_ms),
+            call_ms,
+            _sec(call_ms),
+            gap_ms,
+            _sec(gap_ms),
+            status,
+            detail,
+        ),
+    )
+
+
+def format_verify_table(
+    when: str,
+    application_id: str,
+    status: str,
+    elapsed_ms: int,
+    timings: dict | None,
+) -> str:
+    """One verify, with every TDR and blockchain call in the same lined table."""
+    timings = timings or {}
+    calls = sorted(timings.get("calls") or [], key=lambda row: float(row.get("started") or 0))
+    width = _table_width(VERIFY_COLUMNS)
+    title = f"VERIFY  {when}  {application_id}  {status or '-'}"
+    tdr_ms = int(timings.get("tdr_ms") or 0)
+    chain_ms = int(timings.get("chain_ms") or 0)
+    compare_ms = int(timings.get("compare_ms") or 0)
+    summary = (
+        f"elapsed {_both(elapsed_ms)}    TDR wall {_both(tdr_ms)}    "
+        f"Blockchain wall {_both(chain_ms)}    compare {_both(compare_ms)}    "
+        f"calls {len(calls)}"
+    )
+    delay = _delay_line(calls, elapsed_ms)
+    lines = [
+        "+" + "-" * (width - 2) + "+",
+        _span(title, width),
+        _span(summary, width),
+        _span(delay, width),
+        _table_rule(VERIFY_COLUMNS),
+        _table_header_row(VERIFY_COLUMNS),
+        _table_rule(VERIFY_COLUMNS),
+    ]
+    if not calls:
+        lines.append(_span("no TDR or blockchain call was recorded", width))
+    for index, call in enumerate(calls, 1):
+        lines.append(
+            _table_row(
+                VERIFY_COLUMNS,
+                (
+                    index,
+                    call.get("service") or "",
+                    call.get("method") or "",
+                    call.get("status") or "",
+                    call.get("path") or "",
+                    int(call.get("dns_ms") or 0),
+                    _sec(int(call.get("dns_ms") or 0)),
+                    int(call.get("call_ms") or 0),
+                    _sec(int(call.get("call_ms") or 0)),
+                ),
+            )
+        )
+    lines.append(_table_rule(VERIFY_COLUMNS))
+    lines.append("")
+    lines.append("")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def format_verify_row(
     when: str,
     application_id: str,
@@ -63,67 +168,113 @@ def format_verify_row(
     compare_ms: int | str = "",
     elapsed_ms: int | str = "",
 ) -> str:
+    """Kept for tests that still check the verify timing fields."""
     return (
-        f"{when:<19}  {application_id:<24}  {kind:<8}  {service:<12}  {_clip_detail(detail):<42}  "
-        f"{_num(call_ms):>8}  {_num(tdr_ms):>8}  {_num(chain_ms):>8}  {_num(compare_ms):>10}  {_num(elapsed_ms):>10}"
-    )
+        f"{when} {application_id} {kind} {service} {detail} "
+        f"{call_ms} {tdr_ms} {chain_ms} {compare_ms} {elapsed_ms}"
+    ).strip()
 
 
-def append_verify_timing(when: str, application_id: str, status: str, elapsed_ms: int, timings: dict | None) -> None:
-    """Write one verify summary row, then one row for each TDR and blockchain call."""
-    timings = timings or {}
-    rows = [
-        format_verify_row(
-            when,
-            application_id,
-            "VERIFY",
-            "",
-            status,
-            "",
-            timings.get("tdr_ms", 0),
-            timings.get("chain_ms", 0),
-            timings.get("compare_ms", 0),
-            elapsed_ms,
-        )
-    ]
-    for call in timings.get("calls") or []:
-        detail = f"{call.get('method') or ''} {call.get('path') or ''} {call.get('status') or ''}".strip()
-        rows.append(
-            format_verify_row(
-                when,
-                application_id,
-                "CALL",
-                str(call.get("service") or ""),
-                detail,
-                int(call.get("call_ms") or 0),
-            )
-        )
+_last_verify_table = ""
+
+
+def last_verify_table() -> str:
+    return _last_verify_table
+
+
+def append_verify_timing(when: str, application_id: str, status: str, elapsed_ms: int, timings: dict | None) -> str:
+    """Write one lined table for this verify, then two blank lines."""
+    global _last_verify_table
+    table = format_verify_table(when, application_id, status, elapsed_ms, timings)
+    _last_verify_table = table
     with _write_lock:
         _prune()
         path = verify_log_file()
-        new = not path.exists() or path.stat().st_size == 0
         with path.open("a", encoding="utf-8") as handle:
-            if new:
-                handle.write(VERIFY_HEADER + "\n")
-            for row in rows:
-                handle.write(row + "\n")
+            handle.write(table)
+            if not table.endswith("\n"):
+                handle.write("\n")
+    return table
 
 
-def _num(value: int | str) -> str:
-    return "" if value == "" else str(value)
+def _delay_line(calls: list, elapsed_ms: int) -> str:
+    if not calls:
+        return f"delay: no remote call, elapsed {_both(elapsed_ms)}"
+    slowest = max(calls, key=lambda row: int(row.get("call_ms") or 0))
+    service = slowest.get("service") or ""
+    method = slowest.get("method") or ""
+    path = slowest.get("path") or ""
+    call_ms = int(slowest.get("call_ms") or 0)
+    dns_ms = int(slowest.get("dns_ms") or 0)
+    return f"delay: slowest call {_both(call_ms)}  dns {_both(dns_ms)}  {service} {method} {path}"
 
 
-def _clip_detail(text: str) -> str:
+def _sec(ms: int) -> str:
+    return f"{int(ms) / 1000:.3f}"
+
+
+def _both(ms: int) -> str:
+    value = int(ms)
+    return f"{value} ms ({_sec(value)} s)"
+
+
+def _table_width(columns: tuple) -> int:
+    return 1 + sum(width + 3 for _name, width, _align in columns)
+
+
+def _table_rule(columns: tuple) -> str:
+    return "+" + "+".join("-" * (width + 2) for _name, width, _align in columns) + "+"
+
+
+def _table_header(columns: tuple) -> str:
+    return "\n".join(
+        [
+            _table_rule(columns),
+            _table_header_row(columns),
+            _table_rule(columns),
+        ]
+    )
+
+
+def _table_header_row(columns: tuple) -> str:
+    return _table_row(columns, tuple(name for name, _width, _align in columns))
+
+
+def _table_row(columns: tuple, values: tuple) -> str:
+    cells = []
+    for value, (_name, width, align) in zip(values, columns):
+        text = _clip(str(value), width)
+        cells.append(f" {text:>{width}} " if align == "right" else f" {text:<{width}} ")
+    return "|" + "|".join(cells) + "|"
+
+
+def _span(text: str, width: int) -> str:
+    inner = width - 4
+    value = str(text).strip()
+    if len(value) > inner:
+        value = value[: inner - 3] + "..."
+    return "| " + value.ljust(inner) + " |"
+
+
+def _clip(text: str, width: int) -> str:
     value = " ".join(str(text).split())
-    return value if len(value) <= 42 else value[:39] + "..."
+    if len(value) <= width:
+        return value
+    if width <= 3:
+        return value[:width]
+    return value[: width - 3] + "..."
 
 
 def _append_table_row(path: Path, header: str, row: str) -> None:
     with _write_lock:
         _prune()
-        new = not path.exists() or path.stat().st_size == 0
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
         with path.open("a", encoding="utf-8") as handle:
-            if new:
+            if header not in existing:
+                if existing and not existing.endswith("\n"):
+                    handle.write("\n")
+                if existing:
+                    handle.write("\n")
                 handle.write(header + "\n")
             handle.write(row.rstrip("\n") + "\n")
 
@@ -202,3 +353,7 @@ class DailyFileHandler(logging.Handler):
                 self._stream.close()
                 self._stream = None
         super().close()
+
+
+CALL_HEADER = _table_header(CALL_COLUMNS)
+VERIFY_HEADER = "VERIFY"
